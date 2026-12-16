@@ -1,0 +1,96 @@
+window.TLT = window.TLT || {};
+
+TLT.Player = class Player {
+  constructor(scene, gx, gy) {
+    this.scene = scene;
+    this.gx = gx;
+    this.gy = gy;
+    this.target = null;
+    this.moving = false;
+    this.bobTime = 0;
+
+    TLT.Player.ensureTexture(scene);
+
+    this.shadow = scene.add.ellipse(0, 0, 22, 10, 0x000000, 0.35);
+    this.sprite = scene.add.image(0, 0, 'player-placeholder')
+      .setOrigin(0.5, 1)
+      .setScale(2);
+
+    this.syncPosition();
+  }
+
+  // Builds a small pixel-art placeholder figure (12x20) in code,
+  // so no image files or copyrighted assets are needed.
+  static ensureTexture(scene) {
+    const key = 'player-placeholder';
+    if (scene.textures.exists(key)) return;
+
+    const g = scene.make.graphics({ x: 0, y: 0, add: false });
+    const px = (color, x, y, w, h) => {
+      g.fillStyle(color, 1);
+      g.fillRect(x, y, w, h);
+    };
+
+    px(0x3a2412, 3, 0, 6, 3);    // hair
+    px(0xf1c27d, 3, 3, 6, 4);    // face
+    px(0x222222, 4, 5, 1, 1);    // left eye
+    px(0x222222, 7, 5, 1, 1);    // right eye
+    px(0xb23a3a, 2, 7, 8, 6);    // shirt
+    px(0xf1c27d, 1, 8, 1, 4);    // left arm
+    px(0xf1c27d, 10, 8, 1, 4);   // right arm
+    px(0x2f4f8f, 3, 13, 3, 5);   // left leg
+    px(0x2f4f8f, 6, 13, 3, 5);   // right leg
+    px(0x1b1b1b, 3, 18, 3, 2);   // left shoe
+    px(0x1b1b1b, 6, 18, 3, 2);   // right shoe
+
+    g.generateTexture(key, 12, 20);
+    g.destroy();
+  }
+
+  setTarget(gx, gy) {
+    this.target = { x: gx, y: gy };
+    this.moving = true;
+  }
+
+  update(delta) {
+    if (!this.target) return;
+
+    const dx = this.target.x - this.gx;
+    const dy = this.target.y - this.gy;
+    const dist = Math.hypot(dx, dy);
+    const step = TLT.CONFIG.PLAYER_SPEED * delta / 1000;
+
+    if (dist <= step) {
+      this.gx = this.target.x;
+      this.gy = this.target.y;
+      this.target = null;
+      this.moving = false;
+      this.bobTime = 0;
+    } else {
+      this.gx += (dx / dist) * step;
+      this.gy += (dy / dist) * step;
+      this.moving = true;
+      this.bobTime += delta / 1000;
+
+      // Face left/right depending on the on-screen direction
+      const screenDx = dx - dy;
+      if (Math.abs(screenDx) > 0.01) {
+        this.sprite.setFlipX(screenDx < 0);
+      }
+    }
+
+    this.syncPosition();
+  }
+
+  syncPosition() {
+    const p = TLT.Iso.toScreen(this.gx, this.gy);
+    const bob = this.moving ? -Math.abs(Math.sin(this.bobTime * 12)) * 3 : 0;
+    const x = Math.round(p.x);
+    const y = Math.round(p.y);
+
+    this.shadow.setPosition(x, y);
+    this.shadow.setDepth(p.y - 1);
+    this.sprite.setPosition(x, y + Math.round(bob));
+    this.sprite.setDepth(p.y);
+  }
+};
