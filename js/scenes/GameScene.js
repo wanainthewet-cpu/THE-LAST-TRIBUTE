@@ -5,14 +5,30 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
     super('GameScene');
   }
 
+  // data.tribute (optional): a read-only profile clone -> simulation mode
+  init(data) {
+    this.tribute = (data && data.tribute) || null;
+  }
+
   create() {
     const N = TLT.CONFIG.MAP_SIZE;
     const ev = this.game.events;
 
+    this.alive = true;
     this.marker = null;
     this.selection = null;
     this.menuObject = null;
     this.objects = [];
+    this.sim = null;
+    this.snapTimer = 0;
+    this.saveTimer = 0;
+    this.menuResume = null;
+
+    TLT.Layout.simMode = !!this.tribute;
+    TLT.Session.simTribute = this.tribute;
+
+    const back = document.getElementById('backBtn');
+    if (back && this.tribute) back.style.display = 'none';
 
     this.cameras.main.setBackgroundColor('#12101a');
 
@@ -22,7 +38,9 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
 
     this.drawMap();
     this.spawnObjects();
-    this.player = new TLT.Player(this, N / 2, N / 2);
+
+    const tex = this.tribute ? TLT.CharacterSprite.ensure(this, this.tribute.appearance) : undefined;
+    this.player = new TLT.Player(this, N / 2, N / 2, tex);
     this.queue = new TLT.ActionQueue(this, this.player);
 
     this.registry.set('playerStatus', 'Idle');
@@ -31,22 +49,185 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
     ev.on('tlt-choose-action', this.onChooseAction, this);
     ev.on('tlt-cancel-job', this.onCancelJob, this);
     ev.on('tlt-cancel-all', this.onCancelAll, this);
+    ev.on('tlt-sim-cmd', this.onSimCmd, this);
+    ev.on('tlt-job-done', this.onJobDone, this);
+
+    // Save when Safari goes to the background or the page closes
+    this.onHide = () => { if (document.hidden) this.saveSim(); };
+    this.onPageHide = () => { this.saveSim(); };
+    if (this.tribute) {
+      document.addEventListener('visibilitychange', this.onHide);
+      window.addEventListener('pagehide', this.onPageHide);
+    }
 
     this.scale.on('resize', this.layout, this);
     this.events.once('shutdown', () => {
+      this.saveSim();
+      this.alive = false;
       this.scale.off('resize', this.layout, this);
       ev.off('tlt-choose-action', this.onChooseAction, this);
       ev.off('tlt-cancel-job', this.onCancelJob, this);
       ev.off('tlt-cancel-all', this.onCancelAll, this);
+      ev.off('tlt-sim-cmd', this.onSimCmd, this);
+      ev.off('tlt-job-done', this.onJobDone, this);
+      document.removeEventListener('visibilitychange', this.onHide);
+      window.removeEventListener('pagehide', this.onPageHide);
+      TLT.Layout.simMode = false;
+      TLT.Session.simTribute = null;
     });
 
     this.layout();
     this.scene.launch('UIScene');
+
+    if (this.tribute) this.loadSim();
   }
 
+  // ---------- simulation ----------
+
+  loadSim() {
+    TLT.Store.getSim(this.tribute.id)
+      .catch((e) => { console.error(e); return null; })
+      .then((rec) => {
+        if (!this.alive) return;
+        try {
+          this.sim = new TLT.Simulation(this.tribute, rec);
+        } catch (e) {
+          console.error(e);
+          this.sim = new TLT.Simulation(this.tribute, null);
+        }
+        this.queue.ctx.sim = this.sim;
+        this.emitSnapshot();
+        const msg = this.sim.fromSave
+          ? 'Saved simulation loaded. Time is paused. Tap 1x to start.'
+          : 'New simulation. Time is paused. Tap 1x to start.';
+        this.time.delayedCall(400, () => this.toast(msg));
+      });
+  }
+
+  saveSim() {
+    if (!this.sim) return Promise.resolve(false);
+    return TLT.Store.saveSim(this.sim.toRecord()).then(
+      () => true,
+      (e) => { console.error(e); return false; }
+    );
+  }
+
+  emitSnapshot() {
+    if (!this.sim) return;
+    const snap = this.sim.snapshot();
+    const j = this.queue.jobs[0];
+    snap.activeAction = (j && !j.obj && this.queue.phase === 'act') ? j.actionId : null;
+    this.game.events.emit('tlt-sim-snapshot', snap);
+  }
+
+  // What the character is doing right now (drives need rates)
+  currentActivity() {
+    if (this.queue.selfActivity) return this.queue.selfActivity;
+    if (this.player.working) return 'working';
+    if (this.player.moving) return 'walking';
+    return 'idle';
+  }
+
+  onJobDone() {
+    if (this.sim) this.saveSim();
+  }
+
+  onSimCmd(cmd, arg) {
+    const sim = this.sim;
+    if (!sim) return;
+
+    switch (cmd) {
+      case 'speed':
+        sim.clock.setSpeed(arg);
+        if (arg === 0) this.saveSim();
+        break;
+
+      case 'action': {
+        const r = this.queue.enqueue(null, arg);
+        if (!r.ok) this.toast(r.reason);
+        else if (sim.clock.speed === 0) this.toast('Time is paused. Tap 1x to start.');
+        break;
+      }
+
+      case 'menu-open':
+        this.menuResume = sim.clock.speed;
+        sim.clock.setSpeed(0);
+        break;
+
+      case 'menu-close':
+        if (this.menuResume !== null) {
+          sim.clock.setSpeed(this.menuResume);
+          this.menuResume = null;
+        }
+        break;
+
+      case 'save':
+        this.saveSim().then((ok) => this.toast(ok ? 'Simulation saved.' : 'Save failed. Try again.'));
+        break;
+
+      case 'supplies':
+        sim.addSupplies(TLT.SimConfig.SUPPLIES.refill);
+        this.toast('+' + TLT.SimConfig.SUPPLIES.refill + ' food and water (test supplies)');
+        this.saveSim();
+        break;
+
+      case 'starve':
+        sim.setNeed('hunger', 92);
+        this.toast('Test: hunger set to 92');
+        break;
+
+      case 'parch':
+        sim.setNeed('thirst', 92);
+        this.toast('Test: thirst set to 92');
+        break;
+
+      case 'exhaust':
+        sim.setNeed('fatigue', 92);
+        sim.setNeed('energy', 12);
+        this.toast('Test: fatigue 92, energy 12');
+        break;
+
+      case 'reset':
+        sim.resetNeeds();
+        this.toast('Needs reset to starting values');
+        break;
+
+      case 'exit':
+        this.menuResume = null;
+        this.exitSim();
+        return;
+    }
+    this.emitSnapshot();
+  }
+
+  // Save, then return to the Tribute summary
+  exitSim() {
+    this.queue.clear();
+    this.scene.stop('UIScene');
+    this.scene.start('SummaryScene');    // shutdown handler saves the state
+  }
+
+  // ---------- frame update ----------
+
   update(time, delta) {
-    this.player.update(delta);
-    this.queue.update(delta);
+    const sim = this.sim;
+    if (this.tribute && !sim) return;      // simulation still loading
+
+    let ms = delta;
+    let eff = 1;
+
+    if (sim) {
+      sim.setActivity(this.currentActivity());
+      ms = sim.advance(delta);             // 0 while paused
+      eff = sim.efficiency();
+      this.afterSimStep(delta);
+    }
+
+    // Without a simulation this is exactly the Phase 2 behavior
+    if (!sim || ms > 0) {
+      this.player.update(ms * eff);
+      this.queue.update(ms, eff);
+    }
 
     const p = this.player;
     const status = p.working ? 'Working'
@@ -55,6 +236,28 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
       : 'Idle';
     if (status !== this.registry.get('playerStatus')) {
       this.registry.set('playerStatus', status);
+    }
+  }
+
+  afterSimStep(delta) {
+    const sim = this.sim;
+    const C = TLT.SimConfig;
+
+    const alert = sim.takeAlert();
+    if (alert) this.toast(alert);
+
+    this.snapTimer += delta;
+    if (this.snapTimer >= C.SNAPSHOT_MS) {
+      this.snapTimer = 0;
+      this.emitSnapshot();
+    }
+
+    if (sim.clock.speed > 0) {
+      this.saveTimer += Math.min(delta, C.MAX_FRAME_MS);
+      if (this.saveTimer >= C.AUTOSAVE_SECONDS * 1000) {
+        this.saveTimer = 0;
+        this.saveSim();
+      }
     }
   }
 
@@ -152,7 +355,7 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
     const ui = this.scene.get('UIScene');
     const hit = (ui && ui.ready) ? ui.hitTest(pointer.x, pointer.y) : null;
 
-    // Tap on the open menu: its own buttons handle it
+    // Tap on the open menu or overlay: its own buttons handle it
     if (hit === 'menu') return;
 
     // Tap on the bottom panel or other UI: close the menu, do nothing else
