@@ -2,14 +2,18 @@ window.TLT = window.TLT || {};
 
 // IndexedDB persistence. If IndexedDB is unavailable (e.g. private browsing),
 // it falls back to memory so the game still works for the session.
+//   characters  : permanent Tribute profiles (keyPath id)
+//   simulations : temporary simulation state (keyPath characterId)
 TLT.Store = (function () {
   const DB_NAME = 'the-last-tribute';
-  const STORE = 'characters';
-  const VERSION = 1;
+  const CHARS = 'characters';
+  const SIMS = 'simulations';
+  const VERSION = 2;
 
   let dbPromise = null;
   let useMemory = false;
   const mem = {};
+  const memSims = {};
 
   function open() {
     if (dbPromise) return dbPromise;
@@ -19,11 +23,19 @@ TLT.Store = (function () {
         const req = indexedDB.open(DB_NAME, VERSION);
         req.onupgradeneeded = function () {
           const db = req.result;
-          if (!db.objectStoreNames.contains(STORE)) {
-            db.createObjectStore(STORE, { keyPath: 'id' });
+          // Only ever ADD stores here. Version 1 data must survive.
+          if (!db.objectStoreNames.contains(CHARS)) {
+            db.createObjectStore(CHARS, { keyPath: 'id' });
+          }
+          if (!db.objectStoreNames.contains(SIMS)) {
+            db.createObjectStore(SIMS, { keyPath: 'characterId' });
           }
         };
-        req.onsuccess = function () { resolve(req.result); };
+        req.onsuccess = function () {
+          const db = req.result;
+          db.onversionchange = function () { db.close(); };
+          resolve(db);
+        };
         req.onerror = function () { reject(req.error || new Error('IndexedDB open failed')); };
         req.onblocked = function () { reject(new Error('IndexedDB blocked')); };
       } catch (e) {
@@ -44,13 +56,13 @@ TLT.Store = (function () {
     return dbPromise;
   }
 
-  function run(mode, work, memWork) {
+  function run(storeName, mode, work, memWork) {
     return open().then(function (db) {
       if (!db) return memWork();
       return new Promise(function (resolve, reject) {
         try {
-          const t = db.transaction(STORE, mode);
-          const req = work(t.objectStore(STORE));
+          const t = db.transaction(storeName, mode);
+          const req = work(t.objectStore(storeName));
           let result;
           req.onsuccess = function () { result = req.result; };
           t.oncomplete = function () { resolve(result); };
@@ -69,21 +81,23 @@ TLT.Store = (function () {
     // True when data survives a page refresh
     persistent: function () { return !useMemory; },
 
+    // ----- character profiles -----
+
     save: function (c) {
       const data = copy(c);
-      return run('readwrite',
+      return run(CHARS, 'readwrite',
         function (s) { return s.put(data); },
         function () { mem[data.id] = data; return data.id; });
     },
 
     get: function (id) {
-      return run('readonly',
+      return run(CHARS, 'readonly',
         function (s) { return s.get(id); },
         function () { return mem[id] ? copy(mem[id]) : undefined; });
     },
 
     getAll: function () {
-      return run('readonly',
+      return run(CHARS, 'readonly',
         function (s) { return s.getAll(); },
         function () { return Object.keys(mem).map(function (k) { return copy(mem[k]); }); }
       ).then(function (list) {
@@ -91,10 +105,34 @@ TLT.Store = (function () {
       });
     },
 
+    // Deleting a Tribute also deletes its simulation state
     remove: function (id) {
-      return run('readwrite',
+      const self = this;
+      return run(CHARS, 'readwrite',
         function (s) { return s.delete(id); },
-        function () { delete mem[id]; });
+        function () { delete mem[id]; }
+      ).then(function () { return self.removeSim(id); });
+    },
+
+    // ----- simulation state -----
+
+    saveSim: function (rec) {
+      const data = copy(rec);
+      return run(SIMS, 'readwrite',
+        function (s) { return s.put(data); },
+        function () { memSims[data.characterId] = data; return data.characterId; });
+    },
+
+    getSim: function (characterId) {
+      return run(SIMS, 'readonly',
+        function (s) { return s.get(characterId); },
+        function () { return memSims[characterId] ? copy(memSims[characterId]) : undefined; });
+    },
+
+    removeSim: function (characterId) {
+      return run(SIMS, 'readwrite',
+        function (s) { return s.delete(characterId); },
+        function () { delete memSims[characterId]; });
     }
   };
 })();
