@@ -17,11 +17,13 @@ TLT.ActionQueue = class ActionQueue {
     this.fxLabel = null;
     this.selfActivity = null; // activity name while a self-action runs
 
-    // Context passed to action definitions
+    // Context passed to action definitions. GameScene fills in the rest
+    // (sim, inventory, carryReason, giveItem, pickupItem, inventoryChanged).
     this.ctx = {
       scene: scene,
       player: player,
-      sim: null,              // set by GameScene when a simulation is running
+      sim: null,
+      inventory: null,
       addResource: function (key, amount) {
         scene.registry.set(key, (scene.registry.get(key) || 0) + amount);
       }
@@ -45,7 +47,7 @@ TLT.ActionQueue = class ActionQueue {
 
   isJobAvailable(job) {
     const def = this.defOf(job.actionId);
-    if (!job.obj) return !def.available || def.available(this.ctx);
+    if (!job.obj) return !def.available || def.available(this.ctx, job.data);
     return job.obj.isActionAvailable(job.actionId, this.ctx);
   }
 
@@ -97,7 +99,9 @@ TLT.ActionQueue = class ActionQueue {
   // ---------- public API ----------
 
   // obj = null queues a self-action (Eat, Drink, Rest, Sleep)
-  enqueue(obj, actionId) {
+  // data = optional extra info, e.g. { defId } for Eat/Drink of one item
+  enqueue(obj, actionId, data) {
+    data = data || null;
     const def = this.defOf(actionId);
     const self = !obj;
 
@@ -114,21 +118,28 @@ TLT.ActionQueue = class ActionQueue {
     }
 
     if (self) {
-      if (def.available && !def.available(this.ctx)) {
+      if (def.available && !def.available(this.ctx, data)) {
         return { ok: false, reason: def.unavailableReason || (def.label + ' is not available right now.') };
       }
-    } else if (!obj.isActionAvailable(actionId, this.ctx)) {
-      return { ok: false, reason: def.label + ' is not available right now.' };
+    } else {
+      if (!obj.isActionAvailable(actionId, this.ctx)) {
+        return { ok: false, reason: def.label + ' is not available right now.' };
+      }
+      if (def.precheck) {
+        const why = def.precheck(obj, this.ctx);
+        if (why) return { ok: false, reason: why };
+      }
     }
 
+    const wanted = (data && data.defId) || null;
     const same = this.jobs.filter(function (j) {
-      return j.obj === obj && j.actionId === actionId;
+      return j.obj === obj && j.actionId === actionId && ((j.data && j.data.defId) || null) === wanted;
     }).length;
 
     if (same > 0 && !def.repeatable) {
       return { ok: false, reason: def.label + ' is already queued.' };
     }
-    if (def.stock && same >= (self ? def.stock(this.ctx) : def.stock(obj))) {
+    if (def.stock && same >= (self ? def.stock(this.ctx, data) : def.stock(obj))) {
       return { ok: false, reason: 'Not enough left for another ' + def.label + '.' };
     }
     if (def.conflicts) {
@@ -141,7 +152,7 @@ TLT.ActionQueue = class ActionQueue {
     }
 
     const wasBusy = this.jobs.length > 0;
-    const job = { id: this.nextJobId++, obj: obj, actionId: actionId };
+    const job = { id: this.nextJobId++, obj: obj, actionId: actionId, data: data };
     this.jobs.push(job);
 
     if (wasBusy) this.toast('Queued: ' + this.queueText(job));
@@ -259,7 +270,7 @@ TLT.ActionQueue = class ActionQueue {
     let result;
 
     try {
-      result = (job.obj ? def.run(job.obj, this.ctx) : def.run(this.ctx)) || {};
+      result = (job.obj ? def.run(job.obj, this.ctx) : def.run(this.ctx, job.data)) || {};
     } catch (e) {
       console.error(e);
       result = { message: 'Something went wrong.' };
