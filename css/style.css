@@ -31,7 +31,7 @@ html, body {
   display: none;
   position: fixed;
   inset: 0;
-  z-index: 10;
+  z-index: 30;
   background: #12101a;
   color: #ffe9a0;
   font-family: "Courier New", monospace;
@@ -50,4 +50,94 @@ html, body {
   #rotate {
     display: flex;
   }
+}
+
+/* "< MENU" button shown only while the test arena is running */
+#backBtn {
+  display: none;
+  position: fixed;
+  top: calc(env(safe-area-inset-top, 0px) + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 5;
+  padding: 7px 14px;
+  font: bold 13px "Courier New", monospace;
+  color: #ffffff;
+  background: #56688f;
+  border: 2px solid #b7c6e8;
+  border-radius: 0;
+  -webkit-appearance: none;
+  appearance: none;
+  touch-action: manipulation;
+}
+
+/* Text entry box for names and notes */
+#prompt {
+  display: none;
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  background: rgba(0, 0, 0, 0.65);
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 10px;
+}
+
+#prompt, #prompt * {
+  touch-action: manipulation;
+}
+
+#prompt .box {
+  width: 86%;
+  max-width: 440px;
+  box-sizing: border-box;
+  padding: 10px;
+  background: #2c3550;
+  border: 3px solid #8fa3cc;
+  font-family: "Courier New", monospace;
+}
+
+#promptTitle {
+  color: #ffe9a0;
+  font-weight: bold;
+  font-size: 14px;
+  margin-bottom: 6px;
+}
+
+#promptInput {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px;
+  font-size: 18px;
+  font-family: "Courier New", monospace;
+  color: #ffffff;
+  background: #1d2236;
+  border: 2px solid #b7c6e8;
+  border-radius: 0;
+  -webkit-appearance: none;
+  appearance: none;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+#prompt .row {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+#prompt .row button {
+  flex: 1;
+  padding: 9px 0;
+  font: bold 14px "Courier New", monospace;
+  color: #ffffff;
+  background: #56688f;
+  border: 2px solid #b7c6e8;
+  border-radius: 0;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+#promptOk {
+  background: #3f8a4a !important;
 }
