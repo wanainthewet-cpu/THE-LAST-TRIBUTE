@@ -1,7 +1,8 @@
 window.TLT = window.TLT || {};
 
 TLT.Player = class Player {
-  constructor(scene, gx, gy) {
+  // textureKey is optional: a created Tribute passes its own texture
+  constructor(scene, gx, gy, textureKey) {
     this.scene = scene;
     this.gx = gx;
     this.gy = gy;
@@ -14,10 +15,13 @@ TLT.Player = class Player {
     this.hidden = false;
     this.hiddenIn = null;
 
+    // Height of floating labels above the feet
+    this.headY = textureKey ? 76 : 56;
+
     TLT.Player.ensureTexture(scene);
 
     this.shadow = scene.add.ellipse(0, 0, 22, 10, 0x000000, 0.35);
-    this.sprite = scene.add.image(0, 0, 'player-placeholder')
+    this.sprite = scene.add.image(0, 0, textureKey || 'player-placeholder')
       .setOrigin(0.5, 1)
       .setScale(2);
 
