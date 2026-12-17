@@ -18,13 +18,36 @@ window.addEventListener('load', () => {
     input: {
       activePointers: 2
     },
-    scene: [TLT.GameScene, TLT.UIScene]
+    // MenuScene is first, so it starts automatically.
+    // GameScene (the Phase 1/2 test arena) is started from the menu.
+    scene: [
+      TLT.MenuScene,
+      TLT.CreatorScene,
+      TLT.SummaryScene,
+      TLT.GameScene,
+      TLT.UIScene
+    ]
   };
 
   TLT.game = new Phaser.Game(config);
 
-  // Block iOS Safari pinch-zoom and page scrolling
+  // "< MENU" button: leave the test arena and go back to the registry
+  const back = document.getElementById('backBtn');
+  if (back) {
+    back.addEventListener('click', () => {
+      back.style.display = 'none';
+      const sm = TLT.game.scene;
+      sm.stop('UIScene');
+      sm.stop('GameScene');
+      sm.start('MenuScene');
+    });
+  }
+
+  // Block iOS Safari pinch-zoom and page scrolling (but not in the text box)
   document.addEventListener('gesturestart', e => e.preventDefault());
   document.addEventListener('gesturechange', e => e.preventDefault());
-  document.addEventListener('touchmove', e => e.preventDefault(), { passive: false });
+  document.addEventListener('touchmove', e => {
+    if (e.target && e.target.closest && e.target.closest('#prompt')) return;
+    e.preventDefault();
+  }, { passive: false });
 });
