@@ -18,12 +18,15 @@ TLT.UIScene = class UIScene extends Phaser.Scene {
     this.menuGroup = null;
     this.overlayGroup = null;
     this.overlayOpen = false;
+    this.overlayTab = 0;
     this.invOpen = false;
     this.invData = null;
     this.invView = new TLT.InventoryView(this);
     this.queueRows = [];
     this.panelRect = null;
     this.resRect = null;
+    this.envRect = null;
+    this.envUI = null;
     this.queueRect = null;
     this.menuRect = null;
     this.menuBtnRect = null;
@@ -97,7 +100,8 @@ TLT.UIScene = class UIScene extends Phaser.Scene {
                                y >= r.y - 2 && y <= r.y + r.h + 2;
     if (this.overlayOpen || this.invOpen) return 'menu';
     if (inside(this.menuRect)) return 'menu';
-    if (inside(this.panelRect) || inside(this.queueRect) || inside(this.resRect) || inside(this.menuBtnRect)) return 'ui';
+    if (inside(this.panelRect) || inside(this.queueRect) || inside(this.resRect) ||
+        inside(this.envRect) || inside(this.menuBtnRect)) return 'ui';
     return null;
   }
 
@@ -117,6 +121,8 @@ TLT.UIScene = class UIScene extends Phaser.Scene {
     this.menuRect = null;
     this.queueRect = null;
     this.menuBtnRect = null;
+    this.envRect = null;
+    this.envUI = null;
     this.simUI = null;
     this.statusText = null;
 
@@ -144,6 +150,7 @@ TLT.UIScene = class UIScene extends Phaser.Scene {
     this.panelRect = { x: 0, y: top, w: W, h: ph };
 
     this.buildResources(W, font);
+    if (this.simMode) this.buildEnvBox(W, font);
     this.buildQueue();
 
     if (this.simMode && this.lastSnap) this.applySnapshot(this.lastSnap);
@@ -220,6 +227,7 @@ TLT.UIScene = class UIScene extends Phaser.Scene {
     const txt = this.add.text(cx, cy, label, {
       fontFamily: font, fontSize: size + 'px', fontStyle: 'bold', color: '#ffffff'
     }).setOrigin(0.5);
+    if (txt.width > w - 6) txt.setScale((w - 6) / txt.width);
     const b = { bg: bg, txt: txt, fill: 0x56688f, pressed: false };
 
     bg.on('pointerdown', () => { b.pressed = true; bg.setFillStyle(0x3a486b); });
@@ -404,6 +412,62 @@ TLT.UIScene = class UIScene extends Phaser.Scene {
     });
 
     this.updateResources();
+    this.updateEnv(s.env);
+  }
+
+  // ---------- environment box (top right, below the pack box) ----------
+
+  buildEnvBox(W, font) {
+    const w = Math.min(200, Math.max(170, Math.round(W * 0.26)));
+    const h = 56;
+    const x = W - 8 - w;
+    const y = 40;
+
+    const bg = this.add.rectangle(x + w / 2, y + h / 2, w, h, 0x1d2236, 0.92)
+      .setStrokeStyle(2, 0x8fa3cc)
+      .setInteractive();
+    const mk = (ly, color) => this.add.text(x + 8, y + ly, '', {
+      fontFamily: font, fontSize: '11px', fontStyle: 'bold', color: color
+    }).setOrigin(0, 0.5);
+    const l1 = mk(11, '#ffe9a0');
+    const l2 = mk(27, '#ffe9a0');
+    const l3 = mk(43, '#cfe0ff');
+
+    let pressed = false;
+    bg.on('pointerdown', () => { pressed = true; bg.setFillStyle(0x2a3150, 0.95); });
+    bg.on('pointerout', () => { pressed = false; bg.setFillStyle(0x1d2236, 0.92); });
+    bg.on('pointerup', () => {
+      bg.setFillStyle(0x1d2236, 0.92);
+      if (!pressed) return;
+      pressed = false;
+      this.game.events.emit('tlt-sim-cmd', 'env-info');
+    });
+
+    this.ui.add([bg, l1, l2, l3]);
+    this.envUI = { l1: l1, l2: l2, l3: l3, key: '', max: w - 14 };
+    this.envRect = { x: x, y: y, w: w, h: h };
+  }
+
+  updateEnv(e) {
+    const U = this.envUI;
+    if (!U || !e || !U.l1.active) return;
+
+    const a = e.phaseName.toUpperCase() + ' - ' + e.weatherName.toUpperCase();
+    const b = Math.round(e.temp) + 'C ' + e.biomeName;
+    const c = 'VIS ' + e.visLabel + '  GND ' + e.groundLabel;
+    const key = a + '|' + b + '|' + c;
+    if (key === U.key) return;
+    U.key = key;
+
+    const set = (t, str, color) => {
+      t.setScale(1);
+      t.setText(str);
+      if (color) t.setColor(color);
+      if (t.width > U.max) t.setScale(U.max / t.width);
+    };
+    set(U.l1, a, e.phaseId === 'night' ? '#a0b4ff' : (e.phaseId === 'dawn' || e.phaseId === 'evening' ? '#ffb27a' : '#ffe9a0'));
+    set(U.l2, b, e.temp < 8 ? '#8ac4ff' : (e.temp > 25 ? '#ff9a6a' : '#ffe9a0'));
+    set(U.l3, c, e.visibility < 0.45 ? '#ffd060' : '#cfe0ff');
   }
 
   // ---------- inventory ----------
@@ -423,12 +487,17 @@ TLT.UIScene = class UIScene extends Phaser.Scene {
     if (resume) this.game.events.emit('tlt-sim-cmd', 'menu-close');
   }
 
-  // ---------- simulation menu overlay ----------
+  // ---------- simulation menu overlay (tabbed) ----------
 
   openOverlay() {
     if (this.overlayOpen || this.invOpen || !this.simMode) return;
     this.overlayOpen = true;
     this.game.events.emit('tlt-sim-cmd', 'menu-open');
+    this.buildOverlay();
+  }
+
+  buildOverlay() {
+    if (this.overlayGroup) { this.overlayGroup.destroy(true); this.overlayGroup = null; }
 
     const W = this.scale.width;
     const H = this.scale.height;
@@ -438,48 +507,87 @@ TLT.UIScene = class UIScene extends Phaser.Scene {
 
     g.add(this.add.rectangle(W / 2, H / 2, W, H, 0x000000, 0.6).setInteractive());
 
-    // [label, command, arg, arg2]. "dev" items are development test tools.
-    const items = [
-      ['SAVE NOW', 'save'], ['STARVE (test)', 'starve'], ['PARCH (test)', 'parch'],
-      ['EXHAUST (test)', 'exhaust'], ['RESET NEEDS', 'reset'], ['EXIT SIM', 'exit'],
-      ['+2 FOOD (dev)', 'dev-add', 'canned_food', 2], ['+2 WATER (dev)', 'dev-add', 'water_bottle', 2],
-      ['+10 WATER (dev)', 'dev-add', 'water_bottle', 10],
-      ['+ALL ITEMS (dev)', 'dev-all'], ['CLEAR PACK (dev)', 'dev-clear'], ['RESET WORLD (dev)', 'dev-world'],
-      ['CLOSE', null]
+    // [label, command, arg, arg2]. Tabs marked (dev) are development test tools.
+    const fxLabel = 'FX: ' + TLT.EnvConfig.FX.quality.toUpperCase();
+    const tabs = ['GAME', 'ITEMS (dev)', 'WORLD (dev)'];
+    const lists = [
+      [
+        ['SAVE NOW', 'save'], ['STARVE (test)', 'starve'], ['PARCH (test)', 'parch'],
+        ['EXHAUST (test)', 'exhaust'], ['RESET NEEDS', 'reset'], ['EXIT SIM', 'exit']
+      ],
+      [
+        ['+2 FOOD', 'dev-add', 'canned_food', 2], ['+2 WATER', 'dev-add', 'water_bottle', 2],
+        ['+10 WATER', 'dev-add', 'water_bottle', 10], ['+ALL ITEMS', 'dev-all'],
+        ['CLEAR PACK', 'dev-clear'], ['RESET WORLD ITEMS', 'dev-world']
+      ],
+      [
+        ['CLEAR', 'env-weather', 'clear'], ['CLOUDY', 'env-weather', 'cloudy'], ['RAIN', 'env-weather', 'rain'],
+        ['FOG', 'env-weather', 'fog'], ['STORM', 'env-weather', 'storm'], ['> DAWN 06:00', 'env-skip', 6],
+        ['> NOON 12:00', 'env-skip', 12], ['> DUSK 18:30', 'env-skip', 18.5], ['> NIGHT 00:00', 'env-skip', 0],
+        ['COLD -20C', 'env-temp', -20], ['HEAT +25C', 'env-temp', 25], ['TEMP NORMAL', 'env-temp', 0],
+        ['SOAK GROUND', 'env-ground', 'soak'], ['DRY GROUND', 'env-ground', 'dry'], [fxLabel, 'env-fx']
+      ]
     ];
-    const cols = 3;
-    const rows = Math.ceil(items.length / cols);
+    const items = lists[this.overlayTab];
+
+    const cols = 4;
     const gy = 6;
-    const bw = Math.min(480, W - 16);
-    const bh = Math.max(26, Math.min(34, Math.floor((H - 16 - 30 - gy * (rows + 1)) / rows)));
-    const boxH = 30 + rows * (bh + gy) + gy;
+    const titleH = 24;
+    const tabH = 28;
+    const rows = Math.ceil(items.length / cols) + 1;     // + close row
+    const bw = Math.min(520, W - 16);
+    const bh = Math.max(26, Math.min(34, Math.floor((H - 12 - titleH - tabH - 12 - gy * (rows + 1)) / rows)));
+    const boxH = titleH + tabH + 10 + rows * (bh + gy) + gy;
     const bx = (W - bw) / 2;
     const by = Math.max(4, (H - boxH) / 2);
-    const cwid = (bw - 8 * (cols + 1)) / cols;
 
     g.add(this.add.rectangle(W / 2, by + boxH / 2, bw, boxH, 0x2c3550).setStrokeStyle(3, 0x8fa3cc));
-    g.add(this.add.text(W / 2, by + 15, 'SIMULATION MENU    (purple = dev tools)', {
-      fontFamily: font, fontSize: '13px', fontStyle: 'bold', color: '#ffe9a0'
+    g.add(this.add.text(W / 2, by + titleH / 2 + 2, 'SIMULATION MENU    (purple = dev tools)', {
+      fontFamily: font, fontSize: '12px', fontStyle: 'bold', color: '#ffe9a0'
     }).setOrigin(0.5));
 
+    // Tabs
+    const tgap = 6;
+    const tw = (bw - 16 - tgap * (tabs.length - 1)) / tabs.length;
+    tabs.forEach((label, i) => {
+      const tb = this.simButton(g, bx + 8 + i * (tw + tgap) + tw / 2, by + titleH + 2 + tabH / 2, tw, tabH - 2, label, 11, () => {
+        this.time.delayedCall(0, () => {
+          if (!this.overlayOpen) return;
+          this.overlayTab = i;
+          this.buildOverlay();
+        });
+      });
+      this.restyle(tb, i === this.overlayTab ? 0xb8902c : 0x56688f, null, false);
+    });
+
+    // Buttons
+    const cwid = (bw - 8 * (cols + 1)) / cols;
+    const top0 = by + titleH + tabH + 10 + gy;
     items.forEach((it, i) => {
       const col = i % cols;
       const row = Math.floor(i / cols);
       const cx = bx + 8 + col * (cwid + 8) + cwid / 2;
-      const cy = by + 30 + gy + row * (bh + gy) + bh / 2;
+      const cy = top0 + row * (bh + gy) + bh / 2;
       const b = this.simButton(g, cx, cy, cwid, bh, it[0], 11, () => {
         this.time.delayedCall(0, () => {
+          if (!this.overlayOpen) return;
           if (it[1] === 'exit') {
             this.closeOverlay(false);
             this.game.events.emit('tlt-sim-cmd', 'exit');
           } else {
             this.closeOverlay(true);
-            if (it[1]) this.game.events.emit('tlt-sim-cmd', it[1], it[2], it[3]);
+            this.game.events.emit('tlt-sim-cmd', it[1], it[2], it[3]);
           }
         });
       });
       if (it[1] === 'exit') this.restyle(b, 0x8f3a3a, null, false);
-      else if (it[1] && it[1].indexOf('dev-') === 0) this.restyle(b, 0x4a3a6b, null, false);
+      else if (this.overlayTab > 0) this.restyle(b, 0x4a3a6b, null, false);
+    });
+
+    // Close button
+    const closeRow = Math.ceil(items.length / cols);
+    this.simButton(g, W / 2, top0 + closeRow * (bh + gy) + bh / 2, bw - 16, bh, 'CLOSE', 12, () => {
+      this.time.delayedCall(0, () => this.closeOverlay(true));
     });
   }
 
