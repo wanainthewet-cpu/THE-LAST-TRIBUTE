@@ -13,12 +13,11 @@ TLT.Simulation = class Simulation {
     const clean = TLT.Simulation.sanitize(record, this.mods);
     this.fromSave = clean.fromSave;
     this.state = clean.needs;
-    this.supplies = clean.supplies;
     this.clock = new TLT.GameClock(clean.minutes, 0);   // always starts paused
   }
 
   // Turns a saved record (maybe old, partial or damaged) into safe values.
-  // Records without simulationVersion are treated as version 1.
+  // Old records may contain a "supplies" field from Phase 4: it is ignored.
   static sanitize(rec, mods) {
     const C = TLT.SimConfig;
     const base = TLT.Needs.initialState(mods);
@@ -30,18 +29,10 @@ TLT.Simulation = class Simulation {
       needs[k] = ok ? TLT.Needs.clamp(num(rec[k], base[k])) : base[k];
     });
 
-    const sup = (ok && rec.supplies && typeof rec.supplies === 'object') ? rec.supplies : {};
-    const cnt = function (v, d) { return Math.max(0, Math.min(C.SUPPLIES.max, Math.floor(num(v, d)))); };
-
     let minutes = ok ? num(rec.gameTime, C.START_MINUTES) : C.START_MINUTES;
     if (minutes < 0) minutes = C.START_MINUTES;
 
-    return {
-      fromSave: ok,
-      needs: needs,
-      supplies: { food: cnt(sup.food, C.SUPPLIES.food), water: cnt(sup.water, C.SUPPLIES.water) },
-      minutes: minutes
-    };
+    return { fromSave: ok, needs: needs, minutes: minutes };
   }
 
   setActivity(name) {
@@ -69,26 +60,6 @@ TLT.Simulation = class Simulation {
 
   relieve(key, amount) {
     this.state[key] = TLT.Needs.clamp(this.state[key] - amount);
-  }
-
-  eat() {
-    if (this.supplies.food <= 0) return false;
-    this.supplies.food -= 1;
-    this.relieve('hunger', TLT.SimConfig.ACTIONS.foodHunger);
-    return true;
-  }
-
-  drink() {
-    if (this.supplies.water <= 0) return false;
-    this.supplies.water -= 1;
-    this.relieve('thirst', TLT.SimConfig.ACTIONS.waterThirst);
-    return true;
-  }
-
-  addSupplies(n) {
-    const S = TLT.SimConfig.SUPPLIES;
-    this.supplies.food = Math.min(S.max, this.supplies.food + n);
-    this.supplies.water = Math.min(S.max, this.supplies.water + n);
   }
 
   setNeed(key, v) {
@@ -140,7 +111,6 @@ TLT.Simulation = class Simulation {
       speed: this.clock.speed,
       activity: this.activity,
       efficiency: this.efficiency(),
-      supplies: { food: this.supplies.food, water: this.supplies.water },
       activeAction: null
     };
   }
@@ -155,7 +125,6 @@ TLT.Simulation = class Simulation {
       hunger: r(s.hunger), thirst: r(s.thirst), energy: r(s.energy), fatigue: r(s.fatigue),
       health: r(s.health), mood: r(s.mood), stress: r(s.stress),
       gameTime: r(this.clock.minutes),
-      supplies: { food: this.supplies.food, water: this.supplies.water },
       savedAt: Date.now()
     };
   }
