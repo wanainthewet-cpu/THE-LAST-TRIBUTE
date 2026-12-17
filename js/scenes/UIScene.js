@@ -18,6 +18,9 @@ TLT.UIScene = class UIScene extends Phaser.Scene {
     this.menuGroup = null;
     this.overlayGroup = null;
     this.overlayOpen = false;
+    this.invOpen = false;
+    this.invData = null;
+    this.invView = new TLT.InventoryView(this);
     this.queueRows = [];
     this.panelRect = null;
     this.resRect = null;
@@ -39,6 +42,8 @@ TLT.UIScene = class UIScene extends Phaser.Scene {
     ev.on('tlt-queue-changed', this.onQueueChanged, this);
     ev.on('tlt-toast', this.showToast, this);
     ev.on('tlt-sim-snapshot', this.onSnapshot, this);
+    ev.on('tlt-inv-data', this.onInvData, this);
+    ev.on('tlt-inv-close', this.onInvForceClose, this);
 
     this.events.once('shutdown', () => {
       this.scale.off('resize', this.build, this);
@@ -49,6 +54,9 @@ TLT.UIScene = class UIScene extends Phaser.Scene {
       ev.off('tlt-queue-changed', this.onQueueChanged, this);
       ev.off('tlt-toast', this.showToast, this);
       ev.off('tlt-sim-snapshot', this.onSnapshot, this);
+      ev.off('tlt-inv-data', this.onInvData, this);
+      ev.off('tlt-inv-close', this.onInvForceClose, this);
+      this.invView.destroy();
     });
   }
 
@@ -59,7 +67,7 @@ TLT.UIScene = class UIScene extends Phaser.Scene {
   }
 
   onData(parent, key) {
-    if (key === 'berries' || key === 'wood') this.updateResources();
+    if (!this.simMode && (key === 'berries' || key === 'wood')) this.updateResources();
   }
 
   onQueueChanged(rows) {
@@ -72,12 +80,22 @@ TLT.UIScene = class UIScene extends Phaser.Scene {
     this.applySnapshot(snap);
   }
 
+  onInvData(d) {
+    this.invData = d;
+    if (this.invOpen) this.invView.update(d);
+  }
+
+  // GameScene asks to close the inventory (e.g. after "Use")
+  onInvForceClose() {
+    this.time.delayedCall(0, () => this.closeInventory(true));
+  }
+
   // Called by GameScene: what is under this screen point?
   // Returns 'menu', 'ui' or null.
   hitTest(x, y) {
     const inside = (r) => r && x >= r.x - 2 && x <= r.x + r.w + 2 &&
                                y >= r.y - 2 && y <= r.y + r.h + 2;
-    if (this.overlayOpen) return 'menu';
+    if (this.overlayOpen || this.invOpen) return 'menu';
     if (inside(this.menuRect)) return 'menu';
     if (inside(this.panelRect) || inside(this.queueRect) || inside(this.resRect) || inside(this.menuBtnRect)) return 'ui';
     return null;
@@ -92,6 +110,7 @@ TLT.UIScene = class UIScene extends Phaser.Scene {
     const font = '"Courier New", monospace';
 
     if (this.overlayOpen) this.closeOverlay(true);
+    if (this.invOpen) this.closeInventory(true);
     if (this.ui) this.ui.destroy(true);
     if (this.queueGroup) { this.queueGroup.destroy(true); this.queueGroup = null; }
     if (this.menuGroup) { this.menuGroup.destroy(true); this.menuGroup = null; }
@@ -313,9 +332,10 @@ TLT.UIScene = class UIScene extends Phaser.Scene {
       U.actBtns[a[0]] = b;
     });
 
-    // Top center: simulation menu button
-    this.simButton(ui, W / 2, 8 + 14, 80, 28, 'MENU', 13, () => this.openOverlay());
-    this.menuBtnRect = { x: W / 2 - 40, y: 8, w: 80, h: 28 };
+    // Top center: simulation menu and pack buttons
+    this.simButton(ui, W / 2 - 44, 8 + 14, 80, 28, 'MENU', 13, () => this.openOverlay());
+    this.simButton(ui, W / 2 + 44, 8 + 14, 80, 28, 'PACK', 13, () => this.openInventory());
+    this.menuBtnRect = { x: W / 2 - 84, y: 8, w: 168, h: 28 };
   }
 
   applySnapshot(s) {
@@ -368,8 +388,8 @@ TLT.UIScene = class UIScene extends Phaser.Scene {
     });
 
     const acts = {
-      eat: { label: 'EAT x' + s.supplies.food, dim: s.supplies.food <= 0 },
-      drink_water: { label: 'DRINK x' + s.supplies.water, dim: s.supplies.water <= 0 },
+      eat: { label: 'EAT x' + s.food, dim: s.food <= 0 },
+      drink_water: { label: 'DRINK x' + s.water, dim: s.water <= 0 },
       rest: { label: 'REST', dim: false },
       sleep: { label: 'SLEEP', dim: false }
     };
@@ -382,12 +402,31 @@ TLT.UIScene = class UIScene extends Phaser.Scene {
         this.restyle(U.actBtns[id], active ? GOLD : (a.dim ? OFF : BTN), a.label, a.dim && !active);
       }
     });
+
+    this.updateResources();
+  }
+
+  // ---------- inventory ----------
+
+  openInventory() {
+    if (this.invOpen || this.overlayOpen || !this.simMode) return;
+    this.invOpen = true;
+    this.game.events.emit('tlt-sim-cmd', 'menu-open');
+    this.invView.open(this.invData);
+    this.game.events.emit('tlt-sim-cmd', 'inv-refresh');
+  }
+
+  closeInventory(resume) {
+    if (!this.invOpen) return;
+    this.invOpen = false;
+    this.invView.close();
+    if (resume) this.game.events.emit('tlt-sim-cmd', 'menu-close');
   }
 
   // ---------- simulation menu overlay ----------
 
   openOverlay() {
-    if (this.overlayOpen || !this.simMode) return;
+    if (this.overlayOpen || this.invOpen || !this.simMode) return;
     this.overlayOpen = true;
     this.game.events.emit('tlt-sim-cmd', 'menu-open');
 
@@ -399,43 +438,48 @@ TLT.UIScene = class UIScene extends Phaser.Scene {
 
     g.add(this.add.rectangle(W / 2, H / 2, W, H, 0x000000, 0.6).setInteractive());
 
+    // [label, command, arg, arg2]. "dev" items are development test tools.
     const items = [
-      ['SAVE NOW', 'save'], ['+SUPPLIES', 'supplies'],
-      ['STARVE (test)', 'starve'], ['PARCH (test)', 'parch'],
-      ['EXHAUST (test)', 'exhaust'], ['RESET NEEDS', 'reset'],
-      ['EXIT SIM', 'exit'], ['CLOSE', null]
+      ['SAVE NOW', 'save'], ['STARVE (test)', 'starve'], ['PARCH (test)', 'parch'],
+      ['EXHAUST (test)', 'exhaust'], ['RESET NEEDS', 'reset'], ['EXIT SIM', 'exit'],
+      ['+2 FOOD (dev)', 'dev-add', 'canned_food', 2], ['+2 WATER (dev)', 'dev-add', 'water_bottle', 2],
+      ['+10 WATER (dev)', 'dev-add', 'water_bottle', 10],
+      ['+ALL ITEMS (dev)', 'dev-all'], ['CLEAR PACK (dev)', 'dev-clear'], ['RESET WORLD (dev)', 'dev-world'],
+      ['CLOSE', null]
     ];
-    const rows = 4;
+    const cols = 3;
+    const rows = Math.ceil(items.length / cols);
     const gy = 6;
-    const bw = Math.min(400, W - 24);
-    const bh = Math.max(28, Math.min(36, Math.floor((H - 24 - 30 - gy * (rows + 1)) / rows)));
+    const bw = Math.min(480, W - 16);
+    const bh = Math.max(26, Math.min(34, Math.floor((H - 16 - 30 - gy * (rows + 1)) / rows)));
     const boxH = 30 + rows * (bh + gy) + gy;
     const bx = (W - bw) / 2;
-    const by = Math.max(6, (H - boxH) / 2);
-    const cwid = (bw - 24) / 2;
+    const by = Math.max(4, (H - boxH) / 2);
+    const cwid = (bw - 8 * (cols + 1)) / cols;
 
     g.add(this.add.rectangle(W / 2, by + boxH / 2, bw, boxH, 0x2c3550).setStrokeStyle(3, 0x8fa3cc));
-    g.add(this.add.text(W / 2, by + 15, 'SIMULATION MENU', {
-      fontFamily: font, fontSize: '14px', fontStyle: 'bold', color: '#ffe9a0'
+    g.add(this.add.text(W / 2, by + 15, 'SIMULATION MENU    (purple = dev tools)', {
+      fontFamily: font, fontSize: '13px', fontStyle: 'bold', color: '#ffe9a0'
     }).setOrigin(0.5));
 
     items.forEach((it, i) => {
-      const col = i % 2;
-      const row = Math.floor(i / 2);
+      const col = i % cols;
+      const row = Math.floor(i / cols);
       const cx = bx + 8 + col * (cwid + 8) + cwid / 2;
       const cy = by + 30 + gy + row * (bh + gy) + bh / 2;
-      const b = this.simButton(g, cx, cy, cwid, bh, it[0], 12, () => {
+      const b = this.simButton(g, cx, cy, cwid, bh, it[0], 11, () => {
         this.time.delayedCall(0, () => {
           if (it[1] === 'exit') {
             this.closeOverlay(false);
             this.game.events.emit('tlt-sim-cmd', 'exit');
           } else {
             this.closeOverlay(true);
-            if (it[1]) this.game.events.emit('tlt-sim-cmd', it[1]);
+            if (it[1]) this.game.events.emit('tlt-sim-cmd', it[1], it[2], it[3]);
           }
         });
       });
       if (it[1] === 'exit') this.restyle(b, 0x8f3a3a, null, false);
+      else if (it[1] && it[1].indexOf('dev-') === 0) this.restyle(b, 0x4a3a6b, null, false);
     });
   }
 
@@ -451,7 +495,7 @@ TLT.UIScene = class UIScene extends Phaser.Scene {
 
   // ---------- shared panels ----------
 
-  // Test-reward counters (top-right)
+  // Top-right box: test-reward counters (test arena) or pack weight (simulation)
   buildResources(W, font) {
     const w = Math.min(200, Math.max(170, Math.round(W * 0.26)));
     const h = 28;
@@ -471,6 +515,17 @@ TLT.UIScene = class UIScene extends Phaser.Scene {
 
   updateResources() {
     if (!this.resText || !this.resText.active) return;
+
+    if (this.simMode) {
+      const s = this.lastSnap;
+      if (!s) { this.resText.setText('PACK --'); return; }
+      const f = function (n) { return (Math.round(n * 10) / 10).toFixed(1); };
+      const t = 'PACK ' + f(s.weight) + '/' + f(s.capacity) + ' kg';
+      if (this.resText.text !== t) this.resText.setText(t);
+      this.resText.setColor(s.capacity > 0 && s.weight >= s.capacity * 0.9 ? '#ff7a70' : '#ffe9a0');
+      return;
+    }
+
     this.resText.setText(
       'BERRIES ' + (this.registry.get('berries') || 0) +
       '  WOOD ' + (this.registry.get('wood') || 0)
@@ -525,12 +580,15 @@ TLT.UIScene = class UIScene extends Phaser.Scene {
         group.add(this.add.rectangle(x + pw / 2, ry + rowH / 2, pw - 8, rowH - 2, 0x3a486b));
       }
 
-      group.add(this.add.text(x + 10, ry + rowH / 2, (i + 1) + '. ' + r.text, {
+      const label = this.add.text(x + 10, ry + rowH / 2, (i + 1) + '. ' + r.text, {
         fontFamily: font,
         fontSize: '12px',
         fontStyle: current ? 'bold' : 'normal',
         color: current ? '#ffe9a0' : '#cfe0ff'
-      }).setOrigin(0, 0.5));
+      }).setOrigin(0, 0.5);
+      const maxW = pw - 10 - (r.cancel ? 40 : 8);
+      if (label.width > maxW) label.setScale(maxW / label.width);
+      group.add(label);
 
       if (r.cancel) {
         const xb = this.add.rectangle(x + pw - 20, ry + rowH / 2, 28, 21, 0x8f3a3a)
@@ -587,9 +645,11 @@ TLT.UIScene = class UIScene extends Phaser.Scene {
     bg.fillRect(mx + 6, my + titleH, mw - 12, 2);
     group.add(bg);
 
-    group.add(this.add.text(mx + mw / 2, my + titleH / 2 + 1, data.name.toUpperCase(), {
+    const title = this.add.text(mx + mw / 2, my + titleH / 2 + 1, data.name.toUpperCase(), {
       fontFamily: font, fontSize: '15px', fontStyle: 'bold', color: '#ffe9a0'
-    }).setOrigin(0.5));
+    }).setOrigin(0.5);
+    if (title.width > mw - 12) title.setScale((mw - 12) / title.width);
+    group.add(title);
 
     const y0 = my + titleH + pad;
     acts.forEach((a, i) => {
@@ -638,7 +698,9 @@ TLT.UIScene = class UIScene extends Phaser.Scene {
       this.toast = null;
     }
 
-    const t = this.add.text(W / 2, top - 12, String(msg), {
+    // While the inventory is open, show messages along the bottom edge
+    const y = this.invOpen ? H - 4 : top - 12;
+    const t = this.add.text(W / 2, y, String(msg), {
       fontFamily: '"Courier New", monospace',
       fontSize: '14px',
       color: '#ffffff',
@@ -646,7 +708,7 @@ TLT.UIScene = class UIScene extends Phaser.Scene {
       padding: { x: 10, y: 6 },
       align: 'center',
       wordWrap: { width: Math.round(W * 0.7) }
-    }).setOrigin(0.5, 1).setDepth(50);
+    }).setOrigin(0.5, 1).setDepth(100);
     this.toast = t;
 
     this.tweens.add({
