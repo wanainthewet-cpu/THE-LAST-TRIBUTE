@@ -20,6 +20,11 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
     this.menuObject = null;
     this.objects = [];
     this.sim = null;
+    this.inventory = null;
+    this.world = null;
+    this.capacity = 0;
+    this.invReadOnly = false;
+    this.invWarned = false;
     this.snapTimer = 0;
     this.saveTimer = 0;
     this.menuResume = null;
@@ -32,7 +37,7 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
 
     this.cameras.main.setBackgroundColor('#12101a');
 
-    // Temporary test resources (shown in the top-right counter)
+    // Temporary test resources (plain test arena only)
     this.registry.set('berries', 0);
     this.registry.set('wood', 0);
 
@@ -42,6 +47,7 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
     const tex = this.tribute ? TLT.CharacterSprite.ensure(this, this.tribute.appearance) : undefined;
     this.player = new TLT.Player(this, N / 2, N / 2, tex);
     this.queue = new TLT.ActionQueue(this, this.player);
+    if (this.tribute) this.setupInventoryHooks();
 
     this.registry.set('playerStatus', 'Idle');
 
@@ -53,8 +59,8 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
     ev.on('tlt-job-done', this.onJobDone, this);
 
     // Save when Safari goes to the background or the page closes
-    this.onHide = () => { if (document.hidden) this.saveSim(); };
-    this.onPageHide = () => { this.saveSim(); };
+    this.onHide = () => { if (document.hidden) { this.saveSim(); this.saveInv(); } };
+    this.onPageHide = () => { this.saveSim(); this.saveInv(); };
     if (this.tribute) {
       document.addEventListener('visibilitychange', this.onHide);
       window.addEventListener('pagehide', this.onPageHide);
@@ -63,6 +69,7 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
     this.scale.on('resize', this.layout, this);
     this.events.once('shutdown', () => {
       this.saveSim();
+      this.saveInv();
       this.alive = false;
       this.scale.off('resize', this.layout, this);
       ev.off('tlt-choose-action', this.onChooseAction, this);
@@ -82,26 +89,204 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
     if (this.tribute) this.loadSim();
   }
 
+  // ---------- inventory wiring ----------
+
+  setupInventoryHooks() {
+    this.world = new TLT.WorldItems(this);
+    const ctx = this.queue.ctx;
+    ctx.carryReason = (defId, qty) => this.carryReason(defId, qty);
+    ctx.giveItem = (defId, qty, opts) => this.giveItem(defId, qty, opts);
+    ctx.pickupItem = (w, qty) => this.pickupItem(w, qty);
+    ctx.inventoryChanged = () => this.afterInvChange();
+  }
+
+  // Message explaining why not even one unit fits, or null if it fits
+  carryReason(defId, qty) {
+    const def = TLT.Items.get(defId);
+    if (!def) return 'Unknown item.';
+    if (!this.inventory) return 'Your pack is not ready yet.';
+    if (this.inventory.maxAddable(defId, qty, this.capacity) >= 1) return null;
+    return TLT.Inventory.weightReason(def, this.capacity, this.inventory.totalWeight());
+  }
+
+  giveItem(defId, qty, opts) {
+    if (!this.inventory) return { added: 0, reason: 'Your pack is not ready yet.' };
+    const r = this.inventory.add(defId, qty, this.capacity, opts);
+    if (r.added > 0) this.afterInvChange();
+    return r;
+  }
+
+  // qty 0 = take everything. Updates inventory and world in one step, then saves once.
+  pickupItem(w, qty) {
+    if (!this.inventory) return { message: 'Your pack is not ready yet.', popup: 'Error' };
+    if (w.removed) return { message: 'That item is already gone.', popup: 'Gone' };
+
+    const want = qty > 0 ? Math.min(qty, w.qty) : w.qty;
+    const r = this.inventory.add(w.defId, want, this.capacity,
+      { durability: w.durability, condition: w.condition, data: w.data });
+    if (r.added <= 0) return { message: r.reason, popup: 'Too heavy' };
+
+    w.qty -= r.added;
+    if (w.qty <= 0) this.world.remove(w);
+    else w.refreshVisual();
+
+    this.afterInvChange();
+    const name = TLT.Items.get(w.defId).name;
+    let msg = 'Picked up ' + name + ' x' + r.added + '.';
+    if (r.added < want && r.reason) msg += ' ' + r.reason;
+    return { message: msg, popup: '+' + r.added + ' ' + name };
+  }
+
+  dropItem(iid, qty) {
+    if (!this.inventory) return;
+    const it = this.inventory.get(iid);
+    if (!it) {
+      this.toast('That item is no longer in your pack.');
+      this.emitInv();
+      return;
+    }
+    const def = TLT.Items.get(it.defId);
+    if (!def.droppable) {
+      this.toast(def.name + ' cannot be dropped.');
+      return;
+    }
+
+    qty = Math.max(1, Math.min(Math.floor(Number(qty)) || 1, it.qty));
+    const opts = TLT.Inventory.cleanOpts(it);
+    const spot = this.world.findDropSpot(it.defId, opts, this.player.gx, this.player.gy);
+    if (!spot) {
+      this.toast('There is no room to drop that here.');
+      return;
+    }
+
+    const removed = this.inventory.remove(iid, qty);
+    if (removed <= 0) return;
+    this.world.commitDrop(spot, it.defId, removed, opts);
+    this.afterInvChange();
+    this.toast('Dropped ' + def.name + ' x' + removed + '.');
+  }
+
+  useItem(iid) {
+    if (!this.inventory) return;
+    const it = this.inventory.get(iid);
+    if (!it) {
+      this.toast('That item is no longer in your pack.');
+      this.emitInv();
+      return;
+    }
+    const def = TLT.Items.get(it.defId);
+    if (!def.usable) {
+      this.toast(def.name + ' cannot be used.');
+      return;
+    }
+    if (!def.use) {
+      this.toast(def.useNote || (def.name + ' has no use yet.'));
+      return;
+    }
+
+    const r = this.queue.enqueue(null, def.use, { defId: def.id });
+    if (!r.ok) {
+      this.toast(r.reason);
+      return;
+    }
+    this.game.events.emit('tlt-inv-close');
+    const speed = this.menuResume !== null ? this.menuResume : this.sim.clock.speed;
+    this.toast(speed === 0 ? 'Queued ' + def.name + '. Time is paused: tap 1x to start.' : 'Using ' + def.name + '...');
+  }
+
+  afterInvChange() {
+    this.saveInv();
+    this.emitInv();
+    this.emitSnapshot();
+  }
+
+  emitInv() {
+    if (!this.inventory) return;
+    this.game.events.emit('tlt-inv-data', {
+      name: this.tribute.identity.firstName,
+      capacity: this.capacity,
+      weight: this.inventory.totalWeight(),
+      items: this.inventory.items.map((i) => ({
+        iid: i.iid, defId: i.defId, qty: i.qty, durability: i.durability, condition: i.condition
+      }))
+    });
+  }
+
+  invRecord() {
+    return {
+      characterId: this.tribute.id,
+      inventoryVersion: TLT.InvConfig.VERSION,
+      starterGiven: true,
+      items: this.inventory.toJSON(),
+      world: { items: this.world.toRecords() },
+      savedAt: Date.now()
+    };
+  }
+
+  saveInv() {
+    if (!this.inventory || !this.world || this.invReadOnly) return Promise.resolve(false);
+    return TLT.Store.saveInv(this.invRecord()).then(
+      () => true,
+      (e) => {
+        console.error(e);
+        if (!this.invWarned) {
+          this.invWarned = true;
+          this.toast('Warning: inventory could not be saved.');
+        }
+        return false;
+      }
+    );
+  }
+
+  // First visit: starter items + world items. Later visits: load the saved record.
+  initInventory(rec) {
+    const cfg = TLT.InvConfig;
+    this.capacity = TLT.Carry.capacity(this.tribute);
+    this.inventory = TLT.Inventory.fromJSON(rec && rec.items);
+
+    const failed = !!(rec && rec.__error);
+    if (!rec || failed) {
+      if (failed) {
+        this.invReadOnly = true;     // never overwrite data we could not read
+        this.time.delayedCall(1500, () => this.toast('Could not read your saved pack. Changes will not be saved.'));
+      }
+      cfg.STARTER.forEach((s) => this.inventory.add(s.defId, s.qty, Infinity));
+      this.world.seed(cfg.WORLD_SPAWNS);
+      this.saveInv();
+    } else {
+      this.world.load(rec.world && rec.world.items);
+    }
+    this.queue.ctx.inventory = this.inventory;
+  }
+
   // ---------- simulation ----------
 
   loadSim() {
-    TLT.Store.getSim(this.tribute.id)
-      .catch((e) => { console.error(e); return null; })
-      .then((rec) => {
-        if (!this.alive) return;
-        try {
-          this.sim = new TLT.Simulation(this.tribute, rec);
-        } catch (e) {
-          console.error(e);
-          this.sim = new TLT.Simulation(this.tribute, null);
-        }
-        this.queue.ctx.sim = this.sim;
-        this.emitSnapshot();
-        const msg = this.sim.fromSave
-          ? 'Saved simulation loaded. Time is paused. Tap 1x to start.'
-          : 'New simulation. Time is paused. Tap 1x to start.';
-        this.time.delayedCall(400, () => this.toast(msg));
-      });
+    const id = this.tribute.id;
+    Promise.all([
+      TLT.Store.getSim(id).catch((e) => { console.error(e); return null; }),
+      TLT.Store.getInv(id).catch((e) => { console.error(e); return { __error: true }; })
+    ]).then((res) => {
+      if (!this.alive) return;
+      const rec = res[0];
+      const invRec = res[1];
+
+      try {
+        this.sim = new TLT.Simulation(this.tribute, rec);
+      } catch (e) {
+        console.error(e);
+        this.sim = new TLT.Simulation(this.tribute, null);
+      }
+      this.queue.ctx.sim = this.sim;
+      this.initInventory(invRec);
+      this.emitSnapshot();
+      this.emitInv();
+
+      const msg = this.sim.fromSave
+        ? 'Saved simulation loaded. Time is paused. Tap 1x to start.'
+        : 'New simulation. Time is paused. Tap 1x to start.';
+      this.time.delayedCall(400, () => this.toast(msg));
+    });
   }
 
   saveSim() {
@@ -117,6 +302,11 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
     const snap = this.sim.snapshot();
     const j = this.queue.jobs[0];
     snap.activeAction = (j && !j.obj && this.queue.phase === 'act') ? j.actionId : null;
+    const inv = this.inventory;
+    snap.food = inv ? inv.sumProp('hunger') : 0;
+    snap.water = inv ? inv.sumProp('thirst') : 0;
+    snap.weight = inv ? inv.totalWeight() : 0;
+    snap.capacity = this.capacity;
     this.game.events.emit('tlt-sim-snapshot', snap);
   }
 
@@ -132,7 +322,7 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
     if (this.sim) this.saveSim();
   }
 
-  onSimCmd(cmd, arg) {
+  onSimCmd(cmd, arg, arg2) {
     const sim = this.sim;
     if (!sim) return;
 
@@ -150,8 +340,10 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
       }
 
       case 'menu-open':
-        this.menuResume = sim.clock.speed;
-        sim.clock.setSpeed(0);
+        if (this.menuResume === null) {
+          this.menuResume = sim.clock.speed;
+          sim.clock.setSpeed(0);
+        }
         break;
 
       case 'menu-close':
@@ -162,13 +354,8 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
         break;
 
       case 'save':
-        this.saveSim().then((ok) => this.toast(ok ? 'Simulation saved.' : 'Save failed. Try again.'));
-        break;
-
-      case 'supplies':
-        sim.addSupplies(TLT.SimConfig.SUPPLIES.refill);
-        this.toast('+' + TLT.SimConfig.SUPPLIES.refill + ' food and water (test supplies)');
-        this.saveSim();
+        Promise.all([this.saveSim(), this.saveInv()]).then((r) =>
+          this.toast(r[0] ? 'Simulation saved.' : 'Save failed. Try again.'));
         break;
 
       case 'starve':
@@ -192,6 +379,51 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
         this.toast('Needs reset to starting values');
         break;
 
+      // ----- inventory -----
+      case 'inv-refresh':
+        this.emitInv();
+        break;
+
+      case 'inv-use':
+        this.useItem(arg);
+        break;
+
+      case 'inv-drop':
+        this.dropItem(arg, arg2);
+        break;
+
+      // ----- development tools (menu items marked "dev") -----
+      case 'dev-add': {
+        if (!this.inventory) break;
+        const r = this.giveItem(arg, arg2);
+        const name = TLT.Items.get(arg).name;
+        if (r.added <= 0) this.toast('Dev: nothing added. ' + r.reason);
+        else this.toast('Dev: added ' + name + ' x' + r.added + (r.added < arg2 ? '. ' + r.reason : ''));
+        break;
+      }
+
+      case 'dev-all': {
+        if (!this.inventory) break;
+        let n = 0;
+        TLT.Items.ids.forEach((id) => { n += this.giveItem(id, 1).added; });
+        this.toast('Dev: added ' + n + ' items (limited by weight)');
+        break;
+      }
+
+      case 'dev-clear':
+        if (!this.inventory) break;
+        this.inventory.items.length = 0;
+        this.afterInvChange();
+        this.toast('Dev: pack emptied');
+        break;
+
+      case 'dev-world':
+        if (!this.world) break;
+        this.world.seed(TLT.InvConfig.WORLD_SPAWNS);
+        this.afterInvChange();
+        this.toast('Dev: world items reset');
+        break;
+
       case 'exit':
         this.menuResume = null;
         this.exitSim();
@@ -204,7 +436,7 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
   exitSim() {
     this.queue.clear();
     this.scene.stop('UIScene');
-    this.scene.start('SummaryScene');    // shutdown handler saves the state
+    this.scene.start('SummaryScene');    // shutdown handler saves everything
   }
 
   // ---------- frame update ----------
@@ -261,8 +493,8 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
     }
   }
 
-  toast(msg) {
-    this.game.events.emit('tlt-toast', msg);
+  toast(msg, hold) {
+    this.game.events.emit('tlt-toast', msg, hold);
   }
 
   // Fits the whole arena into the area above the bottom panel
@@ -355,7 +587,7 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
     const ui = this.scene.get('UIScene');
     const hit = (ui && ui.ready) ? ui.hitTest(pointer.x, pointer.y) : null;
 
-    // Tap on the open menu or overlay: its own buttons handle it
+    // Tap on the open menu, inventory or overlay: their own buttons handle it
     if (hit === 'menu') return;
 
     // Tap on the bottom panel or other UI: close the menu, do nothing else
@@ -370,7 +602,7 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
     const previous = this.menuObject;
     if (previous) this.closeMenu();
 
-    // Tapped an object?
+    // Tapped an object or an item?
     const obj = this.pickObject(wp.x, wp.y, grid.x, grid.y);
     if (obj) {
       if (obj !== previous) this.openMenu(obj, pointer);
@@ -392,12 +624,16 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
     this.showMarker(tx, ty);
   }
 
-  // Frontmost object under the tap
+  // Frontmost object under the tap (items win over objects)
   pickObject(wx, wy, gx, gy) {
     let best = null;
     for (let i = 0; i < this.objects.length; i++) {
       const o = this.objects[i];
-      if (o.hitTest(wx, wy, gx, gy) && (!best || o.depth > best.depth)) best = o;
+      if (!o.hitTest(wx, wy, gx, gy)) continue;
+      if (!best) { best = o; continue; }
+      const po = o.priority || 0;
+      const pb = best.priority || 0;
+      if (po > pb || (po === pb && o.depth > best.depth)) best = o;
     }
     return best;
   }
@@ -431,9 +667,10 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
 
     this.menuObject = obj;
     this.showSelection(obj);
+    if (obj.isItem) this.toast(obj.infoText(), 4500);   // name, description, quantity, weight
     this.game.events.emit('tlt-open-menu', {
       objectId: obj.id,
-      name: obj.name,
+      name: obj.menuTitle || obj.name,
       actions: actions,
       anchor: anchor
     });
