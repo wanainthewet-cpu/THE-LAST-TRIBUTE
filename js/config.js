@@ -1,7 +1,7 @@
 window.TLT = window.TLT || {};
 
 TLT.CONFIG = {
-  VERSION: '0.5.0',
+  VERSION: '0.6.0',
   TILE_W: 64,        // isometric tile width in pixels
   TILE_H: 32,        // isometric tile height in pixels
   MAP_SIZE: 12,      // test arena is MAP_SIZE x MAP_SIZE tiles
@@ -13,7 +13,7 @@ TLT.Layout = {
   // Set by GameScene while a simulation is running (needs a taller panel)
   simMode: false,
 
-  // Height of the bottom UI panel, shared by both scenes
+  // Height of the bottom UI panel, shared by all scenes
   panelHeight(viewHeight) {
     if (TLT.Layout.simMode) {
       return Math.round(Math.min(136, Math.max(112, viewHeight * 0.36)));
