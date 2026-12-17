@@ -1,0 +1,108 @@
+window.TLT = window.TLT || {};
+
+// Central item database. Definitions only: inventories save just defId + quantity.
+//   use      : action id run by "Use" (null = no effect implemented yet)
+//   useNote  : message shown when Use has no effect yet
+//   props    : numbers for gameplay systems (hunger/thirst are used now;
+//              the rest are reserved for future phases)
+TLT.Items = (function () {
+  const CATEGORIES = {
+    food:     { name: 'Food',     color: 0x6ec96a },
+    drink:    { name: 'Drink',    color: 0x5aa8e8 },
+    medical:  { name: 'Medical',  color: 0xe0605a },
+    weapon:   { name: 'Weapon',   color: 0xc0a070 },
+    tool:     { name: 'Tool',     color: 0xb0b0c0 },
+    material: { name: 'Material', color: 0xc9955a },
+    clothing: { name: 'Clothing', color: 0x9a8ad0 },
+    misc:     { name: 'Misc',     color: 0x9aa0b0 }
+  };
+
+  function def(o) {
+    return {
+      id: o.id,
+      name: o.name,
+      desc: o.desc,
+      category: o.category || 'misc',
+      icon: o.icon || o.id,
+      weight: o.weight,
+      maxStack: o.maxStack || 1,
+      consumable: !!o.consumable,
+      usable: !!o.usable,
+      use: o.use || null,
+      useNote: o.useNote || '',
+      droppable: o.droppable !== false,
+      collectible: o.collectible !== false,
+      props: o.props || {}
+    };
+  }
+
+  const list = [
+    def({ id: 'canned_food', name: 'Canned Food', category: 'food',
+      desc: 'Sealed tinned rations from the relief stores. Filling and long lasting.',
+      weight: 0.4, maxStack: 10, consumable: true, usable: true, use: 'eat',
+      props: { hunger: 35 } }),
+
+    def({ id: 'water_bottle', name: 'Water Bottle', category: 'drink',
+      desc: 'A plastic bottle of clean drinking water.',
+      weight: 0.6, maxStack: 10, consumable: true, usable: true, use: 'drink_water',
+      props: { thirst: 40 } }),
+
+    def({ id: 'bandage', name: 'Bandage', category: 'medical',
+      desc: 'A roll of clean cloth for dressing wounds.',
+      weight: 0.05, maxStack: 20, consumable: true, usable: true, use: null,
+      useNote: 'Bandage: medical treatment is not available yet.',
+      props: { heal: 15 } }),
+
+    def({ id: 'kitchen_knife', name: 'Kitchen Knife', category: 'weapon',
+      desc: 'A sharp knife. Handy for cutting, and for worse.',
+      weight: 0.3, maxStack: 1,
+      props: { damage: 4, maxDurability: 100 } }),
+
+    def({ id: 'rope', name: 'Rope', category: 'material',
+      desc: 'A sturdy length of rope. Useful for snares and shelter.',
+      weight: 0.5, maxStack: 5 }),
+
+    def({ id: 'small_backpack', name: 'Small Backpack', category: 'clothing',
+      desc: 'A worn canvas backpack. It will carry more once equipping exists.',
+      weight: 0.8, maxStack: 1,
+      props: { capacityBonus: 4 } }),
+
+    def({ id: 'wild_berries', name: 'Wild Berries', category: 'food',
+      desc: 'Red berries picked from a bush. Sweet, but not very filling.',
+      weight: 0.05, maxStack: 30, consumable: true, usable: true, use: 'eat',
+      props: { hunger: 8 } }),
+
+    def({ id: 'firewood', name: 'Firewood', category: 'material',
+      desc: 'Dry chopped logs. Good for a future fire.',
+      weight: 1.2, maxStack: 10 })
+  ];
+
+  const map = {};
+  list.forEach(function (d) { map[d.id] = d; });
+
+  function r2(n) { return Math.round(n * 100) / 100; }
+
+  return {
+    CATEGORIES: CATEGORIES,
+    list: list,
+    ids: list.map(function (d) { return d.id; }),
+    get: function (id) { return map[id] || null; },
+    has: function (id) { return !!map[id]; },
+    categoryName: function (id) { return (CATEGORIES[id] || CATEGORIES.misc).name; },
+    categoryColor: function (id) { return (CATEGORIES[id] || CATEGORIES.misc).color; },
+
+    // Readable property lines (used by Inspect)
+    describe: function (d) {
+      const out = [];
+      const p = d.props || {};
+      if (p.hunger) out.push('Reduces hunger by ' + p.hunger);
+      if (p.thirst) out.push('Reduces thirst by ' + p.thirst);
+      if (p.heal) out.push('Healing: ' + p.heal + ' (not active yet)');
+      if (p.damage) out.push('Damage: ' + p.damage + ' (not active yet)');
+      if (p.capacityBonus) out.push('Pack bonus: +' + p.capacityBonus + ' kg (not active yet)');
+      out.push('Max stack: ' + d.maxStack + '   ' + (d.consumable ? 'Consumable' : 'Reusable'));
+      out.push('Weight: ' + r2(d.weight) + ' kg each');
+      return out;
+    }
+  };
+})();
