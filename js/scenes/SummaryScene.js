@@ -2,7 +2,7 @@ window.TLT = window.TLT || {};
 
 // Character summary. Two modes:
 //   'review' : just created or edited, not saved yet -> EDIT / CONFIRM CHARACTER
-//   'view'   : a saved Tribute -> BACK / EDIT / DELETE
+//   'view'   : a saved Tribute -> BACK / EDIT / SIMULATE / DELETE
 TLT.SummaryScene = class SummaryScene extends Phaser.Scene {
   constructor() {
     super('SummaryScene');
@@ -105,12 +105,13 @@ TLT.SummaryScene = class SummaryScene extends Phaser.Scene {
     };
 
     if (view) {
-      k.button(pad + 54, by, 108, bh, '< BACK', () => {
+      k.button(pad + 50, by, 100, bh, '< BACK', () => {
         S.draft = null;
         this.scene.start('MenuScene');
       }, { size: 13 });
-      k.button(W / 2, by, 120, bh, 'EDIT', edit, { size: 13 });
-      k.button(W - pad - 54, by, 108, bh, 'DELETE', () => this.onDelete(), { size: 13, fill: Cc.danger });
+      k.button(W / 2 - 62, by, 100, bh, 'EDIT', edit, { size: 13 });
+      k.button(W / 2 + 66, by, 120, bh, 'SIMULATE', () => this.onSimulate(), { size: 13, fill: Cc.good });
+      k.button(W - pad - 50, by, 100, bh, 'DELETE', () => this.onDelete(), { size: 13, fill: Cc.danger });
     } else {
       k.button(pad + 54, by, 108, bh, '< EDIT', edit, { size: 13 });
       k.button(W - pad - 100, by, 200, bh, 'CONFIRM CHARACTER', () => this.onConfirm(), { size: 13, fill: Cc.good });
@@ -210,6 +211,14 @@ TLT.SummaryScene = class SummaryScene extends Phaser.Scene {
   }
 
   // ---------- actions ----------
+
+  // Enter the controlled test simulation with a read-only copy of the profile
+  onSimulate() {
+    const S = TLT.Session;
+    const tribute = TLT.Character.clone(S.draft);
+    TLT.Character.compute(tribute);
+    this.scene.start('GameScene', { tribute: tribute });
+  }
 
   onConfirm() {
     if (this.saving) return;
