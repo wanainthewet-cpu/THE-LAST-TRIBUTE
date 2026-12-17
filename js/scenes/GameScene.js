@@ -22,6 +22,7 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
     this.sim = null;
     this.inventory = null;
     this.world = null;
+    this.ground = null;
     this.capacity = 0;
     this.invReadOnly = false;
     this.invWarned = false;
@@ -84,6 +85,8 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
     });
 
     this.layout();
+    // Order matters: the effects layer goes between the world and the HUD
+    if (this.tribute) this.scene.launch('EnvFxScene');
     this.scene.launch('UIScene');
 
     if (this.tribute) this.loadSim();
@@ -278,6 +281,8 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
         this.sim = new TLT.Simulation(this.tribute, null);
       }
       this.queue.ctx.sim = this.sim;
+      this.sim.environment.biome = this.biomeAtPlayer();
+      this.ground.update(this.sim.environment.wet);
       this.initInventory(invRec);
       this.emitSnapshot();
       this.emitInv();
@@ -295,6 +300,10 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
       () => true,
       (e) => { console.error(e); return false; }
     );
+  }
+
+  biomeAtPlayer() {
+    return TLT.Biomes.at(Math.floor(this.player.gx), Math.floor(this.player.gy));
   }
 
   emitSnapshot() {
@@ -392,7 +401,12 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
         this.dropItem(arg, arg2);
         break;
 
-      // ----- development tools (menu items marked "dev") -----
+      // ----- environment -----
+      case 'env-info':
+        this.showEnvInfo();
+        break;
+
+      // ----- development tools (menu tabs marked "dev") -----
       case 'dev-add': {
         if (!this.inventory) break;
         const r = this.giveItem(arg, arg2);
@@ -424,6 +438,38 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
         this.toast('Dev: world items reset');
         break;
 
+      case 'env-weather':
+        if (sim.environment.setWeather(arg, sim.clock.minutes)) {
+          this.toast('Dev: weather set to ' + TLT.EnvConfig.WEATHER[arg].name + ' (blends in over ~45 game min)');
+        }
+        break;
+
+      case 'env-skip': {
+        const t = sim.jumpToHour(arg);
+        this.toast('Dev: time skipped to ' + sim.clock.label() + ' (needs not advanced)');
+        this.saveSim();
+        break;
+      }
+
+      case 'env-temp':
+        sim.environment.devTemp = arg;
+        sim.environment.snapTemp(sim.clock.minutes);
+        this.toast(arg === 0 ? 'Dev: temperature back to normal' : 'Dev: temperature offset ' + (arg > 0 ? '+' : '') + arg + 'C');
+        break;
+
+      case 'env-ground':
+        if (arg === 'soak') sim.environment.soak(); else sim.environment.dry();
+        this.ground.update(sim.environment.wet);
+        this.toast(arg === 'soak' ? 'Dev: ground soaked' : 'Dev: ground dried');
+        break;
+
+      case 'env-fx': {
+        const q = TLT.EnvConfig.FX.quality === 'full' ? 'reduced' : 'full';
+        TLT.EnvConfig.setQuality(q);
+        this.toast('Weather effects: ' + q.toUpperCase());
+        break;
+      }
+
       case 'exit':
         this.menuResume = null;
         this.exitSim();
@@ -432,10 +478,21 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
     this.emitSnapshot();
   }
 
+  showEnvInfo() {
+    const e = this.sim.environment.snapshot(this.sim.clock.minutes);
+    const b = TLT.Biomes.get(e.biomeId);
+    let s = b.name + ': ' + b.desc + ' ' + e.weatherName + ', ' + Math.round(e.temp) + 'C (' + e.tempLabel +
+      '). Visibility ' + e.visLabel + ' (about ' + Math.round(e.visibleTiles) + ' tiles). Ground: ' + e.groundLabel + '.';
+    if (e.cold > 0.05) s += ' The cold wears you down.';
+    if (e.heat > 0.05) s += ' The heat makes you thirsty.';
+    this.toast(s, 5500);
+  }
+
   // Save, then return to the Tribute summary
   exitSim() {
     this.queue.clear();
     this.scene.stop('UIScene');
+    this.scene.stop('EnvFxScene');
     this.scene.start('SummaryScene');    // shutdown handler saves everything
   }
 
@@ -449,10 +506,12 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
     let eff = 1;
 
     if (sim) {
+      sim.environment.biome = this.biomeAtPlayer();
       sim.setActivity(this.currentActivity());
       ms = sim.advance(delta);             // 0 while paused
       eff = sim.efficiency();
       this.afterSimStep(delta);
+      this.applyWind(time);
     }
 
     // Without a simulation this is exactly the Phase 2 behavior
@@ -471,6 +530,18 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
     }
   }
 
+  // Trees and bushes sway with the wind
+  applyWind(time) {
+    const wind = this.sim.environment.cur.wind;
+    const amp = TLT.EnvConfig.FX.swayDeg * wind;
+    const speed = 700 - wind * 300;
+    for (let i = 0; i < this.objects.length; i++) {
+      const o = this.objects[i];
+      if (!o.sprite || (o.typeKey !== 'tree' && o.typeKey !== 'bush')) continue;
+      o.sprite.setAngle(amp > 0.05 ? Math.sin(time / speed + o.gx * 1.7) * amp : 0);
+    }
+  }
+
   afterSimStep(delta) {
     const sim = this.sim;
     const C = TLT.SimConfig;
@@ -481,6 +552,7 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
     this.snapTimer += delta;
     if (this.snapTimer >= C.SNAPSHOT_MS) {
       this.snapTimer = 0;
+      this.ground.update(sim.environment.wet);
       this.emitSnapshot();
     }
 
@@ -525,9 +597,8 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
     const D = c.EDGE_DEPTH;
     const iso = (x, y) => TLT.Iso.toScreen(x, y);
 
-    const g = this.add.graphics().setDepth(-1000);
-
     // Ground slab edges (front-left and front-right faces)
+    const g = this.add.graphics().setDepth(-1001);
     const left = iso(0, N);
     const bottom = iso(N, N);
     const right = iso(N, 0);
@@ -548,19 +619,8 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
       { x: bottom.x, y: bottom.y + D }
     ], true);
 
-    // Grass tiles
-    const greens = [0x4f8a3c, 0x5a9644, 0x477f36, 0x538f40];
-    for (let i = 0; i < N; i++) {
-      for (let j = 0; j < N; j++) {
-        const shade = greens[(i * 7 + j * 13 + ((i + j) % 2) * 3) % greens.length];
-        const pts = [iso(i, j), iso(i + 1, j), iso(i + 1, j + 1), iso(i, j + 1)];
-
-        g.fillStyle(shade, 1);
-        g.fillPoints(pts, true);
-        g.lineStyle(1, 0x2f5a24, 0.5);
-        g.strokePoints(pts, true);
-      }
-    }
+    // Ground tiles: biome colours + wetness in simulation mode, original greens otherwise
+    this.ground = new TLT.GroundLayer(this, !!this.tribute);
   }
 
   // Fixed test layout (random generation comes in a later phase)
