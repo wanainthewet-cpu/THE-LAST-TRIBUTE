@@ -1,7 +1,8 @@
 window.TLT = window.TLT || {};
 
-// Runs a list of jobs one at a time: walk to the object, perform the
+// Runs a list of jobs one at a time: walk to the object (if any), perform the
 // action, show feedback, then continue with the next job.
+// A job with obj === null is a self-action from TLT.SelfActions.
 TLT.ActionQueue = class ActionQueue {
   constructor(scene, player) {
     this.scene = scene;
@@ -14,11 +15,13 @@ TLT.ActionQueue = class ActionQueue {
     this.duration = 0;
     this.fxBar = null;
     this.fxLabel = null;
+    this.selfActivity = null; // activity name while a self-action runs
 
     // Context passed to action definitions
     this.ctx = {
       scene: scene,
       player: player,
+      sim: null,              // set by GameScene when a simulation is running
       addResource: function (key, amount) {
         scene.registry.set(key, (scene.registry.get(key) || 0) + amount);
       }
@@ -27,28 +30,42 @@ TLT.ActionQueue = class ActionQueue {
 
   // ---------- helpers ----------
 
+  defOf(actionId) {
+    return TLT.ActionDefs[actionId] || TLT.SelfActions[actionId] || null;
+  }
+
   toast(msg) {
     this.scene.game.events.emit('tlt-toast', msg);
   }
 
   queueText(job) {
-    const def = TLT.ActionDefs[job.actionId];
-    return (def.queueLabel || def.label).replace('{o}', job.obj.name);
+    const def = this.defOf(job.actionId);
+    return (def.queueLabel || def.label).replace('{o}', job.obj ? job.obj.name : '');
+  }
+
+  isJobAvailable(job) {
+    const def = this.defOf(job.actionId);
+    if (!job.obj) return !def.available || def.available(this.ctx);
+    return job.obj.isActionAvailable(job.actionId, this.ctx);
   }
 
   // Rows shown in the UI queue panel
   getRows() {
     const rows = [];
+    let lastObj = null;
+
     for (let i = 0; i < this.jobs.length; i++) {
       const job = this.jobs[i];
-      let needsWalk;
+      let needsWalk = false;
 
-      if (i === 0) {
-        needsWalk = (this.phase === null)
-          ? !job.obj.inRange(this.player.gx, this.player.gy)
-          : this.phase === 'walk';
-      } else {
-        needsWalk = this.jobs[i - 1].obj !== job.obj;
+      if (job.obj) {
+        if (i === 0) {
+          needsWalk = (this.phase === null)
+            ? !job.obj.inRange(this.player.gx, this.player.gy)
+            : this.phase === 'walk';
+        } else {
+          needsWalk = lastObj !== job.obj;
+        }
       }
 
       let first = true;
@@ -67,6 +84,8 @@ TLT.ActionQueue = class ActionQueue {
         state: (i === 0 && !needsWalk) ? 'current' : 'queued',
         cancel: first
       });
+
+      if (job.obj) lastObj = job.obj;
     }
     return rows;
   }
@@ -77,15 +96,28 @@ TLT.ActionQueue = class ActionQueue {
 
   // ---------- public API ----------
 
+  // obj = null queues a self-action (Eat, Drink, Rest, Sleep)
   enqueue(obj, actionId) {
-    const def = TLT.ActionDefs[actionId];
-    if (!def || obj.actions.indexOf(actionId) === -1) {
+    const def = this.defOf(actionId);
+    const self = !obj;
+
+    if (!def) return { ok: false, reason: 'That is not possible here.' };
+    if (self) {
+      if (!TLT.SelfActions[actionId]) return { ok: false, reason: 'That is not possible here.' };
+      if (!this.ctx.sim) return { ok: false, reason: 'The simulation is not ready yet.' };
+    } else if (obj.actions.indexOf(actionId) === -1) {
       return { ok: false, reason: 'That is not possible here.' };
     }
+
     if (this.jobs.length >= this.maxJobs) {
       return { ok: false, reason: 'Queue is full (max ' + this.maxJobs + ').' };
     }
-    if (!obj.isActionAvailable(actionId, this.ctx)) {
+
+    if (self) {
+      if (def.available && !def.available(this.ctx)) {
+        return { ok: false, reason: def.unavailableReason || (def.label + ' is not available right now.') };
+      }
+    } else if (!obj.isActionAvailable(actionId, this.ctx)) {
       return { ok: false, reason: def.label + ' is not available right now.' };
     }
 
@@ -96,8 +128,16 @@ TLT.ActionQueue = class ActionQueue {
     if (same > 0 && !def.repeatable) {
       return { ok: false, reason: def.label + ' is already queued.' };
     }
-    if (def.stock && same >= def.stock(obj)) {
+    if (def.stock && same >= (self ? def.stock(this.ctx) : def.stock(obj))) {
       return { ok: false, reason: 'Not enough left for another ' + def.label + '.' };
+    }
+    if (def.conflicts) {
+      const clash = this.jobs.find(function (j) {
+        return !j.obj && def.conflicts.indexOf(j.actionId) > -1;
+      });
+      if (clash) {
+        return { ok: false, reason: def.label + ' conflicts with the queued ' + this.defOf(clash.actionId).label + '.' };
+      }
     }
 
     const wasBusy = this.jobs.length > 0;
@@ -133,6 +173,7 @@ TLT.ActionQueue = class ActionQueue {
     if (this.phase === 'walk') this.player.stop();
     this.destroyFx();
     this.player.setWorking(false);
+    this.selfActivity = null;
     this.phase = null;
     this.timer = 0;
     this.jobs = [];
@@ -141,8 +182,9 @@ TLT.ActionQueue = class ActionQueue {
   }
 
   // ---------- per-frame update ----------
+  // delta: speed-scaled milliseconds. eff: efficiency (object actions only).
 
-  update(delta) {
+  update(delta, eff) {
     if (this.jobs.length === 0) return;
     const job = this.jobs[0];
 
@@ -151,24 +193,29 @@ TLT.ActionQueue = class ActionQueue {
     } else if (this.phase === 'walk') {
       if (!this.player.moving) this.beginAct(job);
     } else if (this.phase === 'act') {
-      this.timer += delta / 1000;
+      const rate = (job.obj && eff !== undefined) ? eff : 1;
+      this.timer += delta / 1000 * rate;
       this.updateFx(Math.min(1, this.timer / this.duration));
       if (this.timer >= this.duration) this.finishJob(job);
     }
   }
 
+  skipCurrent(job) {
+    this.toast('Skipped: ' + this.queueText(job) + ' (not available anymore)');
+    this.jobs.shift();
+    this.phase = null;
+    this.emitChange();
+  }
+
   beginJob(job) {
     const obj = job.obj;
 
-    if (!obj.isActionAvailable(job.actionId, this.ctx)) {
-      this.toast('Skipped: ' + this.queueText(job) + ' (not available anymore)');
-      this.jobs.shift();
-      this.phase = null;
-      this.emitChange();
+    if (!this.isJobAvailable(job)) {
+      this.skipCurrent(job);
       return;
     }
 
-    if (obj.inRange(this.player.gx, this.player.gy)) {
+    if (!obj || obj.inRange(this.player.gx, this.player.gy)) {
       this.beginAct(job);
       return;
     }
@@ -181,51 +228,57 @@ TLT.ActionQueue = class ActionQueue {
 
   beginAct(job) {
     const obj = job.obj;
-    const def = TLT.ActionDefs[job.actionId];
+    const def = this.defOf(job.actionId);
 
-    if (!obj.isActionAvailable(job.actionId, this.ctx)) {
-      this.toast('Skipped: ' + this.queueText(job) + ' (not available anymore)');
-      this.jobs.shift();
-      this.phase = null;
-      this.emitChange();
+    if (!this.isJobAvailable(job)) {
+      this.skipCurrent(job);
       return;
     }
 
-    const n = obj.nearestPoint(this.player.gx, this.player.gy);
-    this.player.faceTowards(n.x, n.y);
-    this.player.setWorking(true);
+    if (obj) {
+      const n = obj.nearestPoint(this.player.gx, this.player.gy);
+      this.player.faceTowards(n.x, n.y);
+      this.selfActivity = null;
+    } else {
+      this.selfActivity = def.activity || 'idle';
+    }
+    this.player.setWorking(!def.still);
 
     this.phase = 'act';
     this.timer = 0;
-    this.duration = def.duration;
+    this.duration = def.durationMin
+      ? def.durationMin / TLT.SimConfig.MINUTES_PER_SECOND
+      : def.duration;
     this.createFx(def.verb + '...');
     this.updateFx(0);
     this.emitChange();
   }
 
   finishJob(job) {
-    const def = TLT.ActionDefs[job.actionId];
+    const def = this.defOf(job.actionId);
     let result;
 
     try {
-      result = def.run(job.obj, this.ctx) || {};
+      result = (job.obj ? def.run(job.obj, this.ctx) : def.run(this.ctx)) || {};
     } catch (e) {
       console.error(e);
       result = { message: 'Something went wrong.' };
     }
 
-    job.obj.refreshVisual();
+    if (job.obj) job.obj.refreshVisual();
     this.endCurrent();
 
     this.popup(result.popup || 'Done');
     this.toast(result.message || (def.label + ' complete.'));
     this.emitChange();
+    this.scene.game.events.emit('tlt-job-done', job.actionId);
   }
 
   // Removes the current (first) job and resets the work state
   endCurrent() {
     this.destroyFx();
     this.player.setWorking(false);
+    this.selfActivity = null;
     this.phase = null;
     this.timer = 0;
     this.jobs.shift();
@@ -250,7 +303,7 @@ TLT.ActionQueue = class ActionQueue {
     if (!this.fxBar) return;
     const p = TLT.Iso.toScreen(this.player.gx, this.player.gy);
     const x = Math.round(p.x);
-    const by = Math.round(p.y) - 56;
+    const by = Math.round(p.y) - this.player.headY;
     const w = 40;
     const h = 6;
 
@@ -270,7 +323,7 @@ TLT.ActionQueue = class ActionQueue {
   // Floating text above the character when an action completes
   popup(text) {
     const p = TLT.Iso.toScreen(this.player.gx, this.player.gy);
-    const t = this.scene.add.text(Math.round(p.x), Math.round(p.y) - 50, text, {
+    const t = this.scene.add.text(Math.round(p.x), Math.round(p.y) - this.player.headY + 6, text, {
       fontFamily: '"Courier New", monospace',
       fontSize: '22px',
       fontStyle: 'bold',
