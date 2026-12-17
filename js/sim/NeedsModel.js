@@ -59,13 +59,20 @@ TLT.Needs = (function () {
     return clamp(t);
   }
 
-  // Advance the state by `h` game hours while doing `actName`
-  function step(s, actName, m, h) {
+  // Advance the state by `h` game hours while doing `actName`.
+  // env (optional): { cold, heat, coldExp, heatExp } from TLT.Environment.
+  function step(s, actName, m, h, env) {
     const A = C.ACTIVITY[actName] || C.ACTIVITY.idle;
     const R = C.RATES;
+    const X = TLT.EnvConfig ? TLT.EnvConfig.EXPOSURE : null;
+    const cold = (env && X) ? env.cold : 0;
+    const heat = (env && X) ? env.heat : 0;
 
     s.hunger = clamp(s.hunger + R.hunger * A.hunger * h);
-    s.thirst = clamp(s.thirst + R.thirst * A.thirst * h);
+
+    // Heat makes you thirstier
+    const thirstMul = 1 + (heat > 0 ? X.heatThirst * heat : 0);
+    s.thirst = clamp(s.thirst + R.thirst * A.thirst * thirstMul * h);
 
     // Fatigue
     let fd = A.fatigue;
@@ -74,6 +81,7 @@ TLT.Needs = (function () {
     } else if (A.asleep) {
       fd *= m.sleepQuality;
     }
+    if (cold > 0) fd += X.coldFatigue * cold;     // cold tires you and weakens rest
     s.fatigue = clamp(s.fatigue + fd * h);
 
     // Energy
@@ -93,6 +101,8 @@ TLT.Needs = (function () {
     gain += T.thirstGain * over(s.thirst, T.thirstStart);
     gain += T.fatigueGain * over(s.fatigue, T.fatigueStart);
     if (s.health < T.healthBelow) gain += T.healthGain * (T.healthBelow - s.health) / T.healthBelow;
+    if (cold > 0) gain += X.coldStress * cold;
+    if (heat > 0) gain += X.heatStress * heat;
 
     let sd = 0;
     if (gain > 0) {
@@ -109,9 +119,12 @@ TLT.Needs = (function () {
 
     // Health
     const H = C.HEALTH;
-    const dmg = H.hungerDamage * over(s.hunger, H.hungerStart) +
-                H.thirstDamage * over(s.thirst, H.thirstStart) +
-                H.fatigueDamage * over(s.fatigue, H.fatigueStart);
+    let dmg = H.hungerDamage * over(s.hunger, H.hungerStart) +
+              H.thirstDamage * over(s.thirst, H.thirstStart) +
+              H.fatigueDamage * over(s.fatigue, H.fatigueStart);
+    if (env && X) {
+      dmg += X.coldHealth * over(env.coldExp, X.expStart) + X.heatHealth * over(env.heatExp, X.expStart);
+    }
     let hd = -dmg;
     if (dmg === 0 && s.hunger <= H.regenMaxHunger && s.thirst <= H.regenMaxThirst && s.fatigue <= H.regenMaxFatigue) {
       hd = A.asleep ? H.regenSleeping : (A.restful ? H.regenResting : H.regen);
