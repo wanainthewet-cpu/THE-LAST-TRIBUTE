@@ -9,6 +9,11 @@ TLT.Player = class Player {
     this.moving = false;
     this.bobTime = 0;
 
+    // Phase 2 states
+    this.working = false;
+    this.hidden = false;
+    this.hiddenIn = null;
+
     TLT.Player.ensureTexture(scene);
 
     this.shadow = scene.add.ellipse(0, 0, 22, 10, 0x000000, 0.35);
@@ -48,11 +53,46 @@ TLT.Player = class Player {
   }
 
   setTarget(gx, gy) {
+    this.setHidden(false);       // moving always leaves a hiding spot
     this.target = { x: gx, y: gy };
     this.moving = true;
   }
 
+  // Stop walking immediately
+  stop() {
+    this.target = null;
+    this.moving = false;
+    this.bobTime = 0;
+    this.syncPosition();
+  }
+
+  // Face a point in grid space (left/right on screen)
+  faceTowards(gx, gy) {
+    const screenDx = (gx - this.gx) - (gy - this.gy);
+    if (Math.abs(screenDx) > 0.01) {
+      this.sprite.setFlipX(screenDx < 0);
+    }
+  }
+
+  setWorking(value) {
+    this.working = !!value;
+    if (!this.working) this.bobTime = 0;
+    this.syncPosition();
+  }
+
+  setHidden(value, objectId) {
+    this.hidden = !!value;
+    this.hiddenIn = value ? (objectId || null) : null;
+    this.sprite.setAlpha(this.hidden ? 0.45 : 1);
+    this.shadow.setAlpha(this.hidden ? 0.4 : 1);
+  }
+
   update(delta) {
+    if (this.working) {
+      this.bobTime += delta / 1000;
+      this.syncPosition();
+    }
+
     if (!this.target) return;
 
     const dx = this.target.x - this.gx;
@@ -84,7 +124,12 @@ TLT.Player = class Player {
 
   syncPosition() {
     const p = TLT.Iso.toScreen(this.gx, this.gy);
-    const bob = this.moving ? -Math.abs(Math.sin(this.bobTime * 12)) * 3 : 0;
+    let bob = 0;
+    if (this.moving) {
+      bob = -Math.abs(Math.sin(this.bobTime * 12)) * 3;
+    } else if (this.working) {
+      bob = -Math.abs(Math.sin(this.bobTime * 8)) * 2;
+    }
     const x = Math.round(p.x);
     const y = Math.round(p.y);
 
