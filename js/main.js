@@ -19,12 +19,13 @@ window.addEventListener('load', () => {
       activePointers: 2
     },
     // MenuScene is first, so it starts automatically.
-    // GameScene (the Phase 1/2 test arena) is started from the menu.
+    // Draw order: GameScene (world) < EnvFxScene (light/weather) < UIScene (HUD)
     scene: [
       TLT.MenuScene,
       TLT.CreatorScene,
       TLT.SummaryScene,
       TLT.GameScene,
+      TLT.EnvFxScene,
       TLT.UIScene
     ]
   };
@@ -38,6 +39,7 @@ window.addEventListener('load', () => {
       back.style.display = 'none';
       const sm = TLT.game.scene;
       sm.stop('UIScene');
+      sm.stop('EnvFxScene');
       sm.stop('GameScene');
       sm.start('MenuScene');
     });
