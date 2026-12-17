@@ -85,7 +85,11 @@ TLT.ActionDefs = (function () {
       verb: 'Drinking',
       duration: 2.0,
       repeatable: true,
-      run: function () {
+      run: function (obj, ctx) {
+        if (ctx && ctx.sim) {
+          ctx.sim.relieve('thirst', TLT.SimConfig.ACTIONS.riverThirst);
+          return { message: 'You drink cool river water. Thirst eased.', popup: 'Refreshed' };
+        }
         return { message: 'You drink cool river water. Refreshing!', popup: 'Refreshed' };
       }
     },
