@@ -6,6 +6,9 @@ TLT.UIScene = class UIScene extends Phaser.Scene {
   }
 
   create() {
+    this.simMode = !!TLT.Layout.simMode && !!TLT.Session.simTribute;
+    this.tribute = this.simMode ? TLT.Session.simTribute : null;
+
     this.ready = false;
     this.ui = null;
     this.statusText = null;
@@ -13,11 +16,16 @@ TLT.UIScene = class UIScene extends Phaser.Scene {
     this.toast = null;
     this.queueGroup = null;
     this.menuGroup = null;
+    this.overlayGroup = null;
+    this.overlayOpen = false;
     this.queueRows = [];
     this.panelRect = null;
     this.resRect = null;
     this.queueRect = null;
     this.menuRect = null;
+    this.menuBtnRect = null;
+    this.simUI = null;
+    this.lastSnap = null;
 
     this.build();
     this.ready = true;
@@ -30,6 +38,7 @@ TLT.UIScene = class UIScene extends Phaser.Scene {
     ev.on('tlt-close-menu', this.closeMenu, this);
     ev.on('tlt-queue-changed', this.onQueueChanged, this);
     ev.on('tlt-toast', this.showToast, this);
+    ev.on('tlt-sim-snapshot', this.onSnapshot, this);
 
     this.events.once('shutdown', () => {
       this.scale.off('resize', this.build, this);
@@ -39,6 +48,7 @@ TLT.UIScene = class UIScene extends Phaser.Scene {
       ev.off('tlt-close-menu', this.closeMenu, this);
       ev.off('tlt-queue-changed', this.onQueueChanged, this);
       ev.off('tlt-toast', this.showToast, this);
+      ev.off('tlt-sim-snapshot', this.onSnapshot, this);
     });
   }
 
@@ -57,13 +67,19 @@ TLT.UIScene = class UIScene extends Phaser.Scene {
     this.buildQueue();
   }
 
+  onSnapshot(snap) {
+    this.lastSnap = snap;
+    this.applySnapshot(snap);
+  }
+
   // Called by GameScene: what is under this screen point?
   // Returns 'menu', 'ui' or null.
   hitTest(x, y) {
     const inside = (r) => r && x >= r.x - 2 && x <= r.x + r.w + 2 &&
                                y >= r.y - 2 && y <= r.y + r.h + 2;
+    if (this.overlayOpen) return 'menu';
     if (inside(this.menuRect)) return 'menu';
-    if (inside(this.panelRect) || inside(this.queueRect) || inside(this.resRect)) return 'ui';
+    if (inside(this.panelRect) || inside(this.queueRect) || inside(this.resRect) || inside(this.menuBtnRect)) return 'ui';
     return null;
   }
 
@@ -75,11 +91,15 @@ TLT.UIScene = class UIScene extends Phaser.Scene {
     const top = H - ph;
     const font = '"Courier New", monospace';
 
+    if (this.overlayOpen) this.closeOverlay(true);
     if (this.ui) this.ui.destroy(true);
     if (this.queueGroup) { this.queueGroup.destroy(true); this.queueGroup = null; }
     if (this.menuGroup) { this.menuGroup.destroy(true); this.menuGroup = null; }
     this.menuRect = null;
     this.queueRect = null;
+    this.menuBtnRect = null;
+    this.simUI = null;
+    this.statusText = null;
 
     const ui = this.add.container(0, 0);
     this.ui = ui;
@@ -95,6 +115,24 @@ TLT.UIScene = class UIScene extends Phaser.Scene {
     bg.fillStyle(0x161b2b, 1);
     bg.fillRect(0, H - 3, W, 3);
     ui.add(bg);
+
+    if (this.simMode) {
+      this.buildSimPanel(W, H, ph, top, font);
+    } else {
+      this.buildDefaultPanel(W, H, ph, top, font);
+    }
+
+    this.panelRect = { x: 0, y: top, w: W, h: ph };
+
+    this.buildResources(W, font);
+    this.buildQueue();
+
+    if (this.simMode && this.lastSnap) this.applySnapshot(this.lastSnap);
+  }
+
+  // The Phase 1/2 panel (unchanged)
+  buildDefaultPanel(W, H, ph, top, font) {
+    const ui = this.ui;
 
     // Portrait frame
     const s = ph - 16;
@@ -150,12 +188,268 @@ TLT.UIScene = class UIScene extends Phaser.Scene {
 
       ui.add([btn, caption]);
     });
-
-    this.panelRect = { x: 0, y: top, w: W, h: ph };
-
-    this.buildResources(W, font);
-    this.buildQueue();
   }
+
+  // ---------- simulation HUD ----------
+
+  // A button that can be restyled later. Added to `parent`.
+  simButton(parent, cx, cy, w, h, label, size, onTap) {
+    const font = '"Courier New", monospace';
+    const bg = this.add.rectangle(cx, cy, w, h, 0x56688f)
+      .setStrokeStyle(2, 0xb7c6e8)
+      .setInteractive();
+    const txt = this.add.text(cx, cy, label, {
+      fontFamily: font, fontSize: size + 'px', fontStyle: 'bold', color: '#ffffff'
+    }).setOrigin(0.5);
+    const b = { bg: bg, txt: txt, fill: 0x56688f, pressed: false };
+
+    bg.on('pointerdown', () => { b.pressed = true; bg.setFillStyle(0x3a486b); });
+    bg.on('pointerout', () => { b.pressed = false; bg.setFillStyle(b.fill); });
+    bg.on('pointerup', () => {
+      if (!b.pressed) return;
+      b.pressed = false;
+      bg.setFillStyle(b.fill);
+      onTap();
+    });
+
+    parent.add([bg, txt]);
+    return b;
+  }
+
+  restyle(b, fill, label, dim) {
+    b.fill = fill;
+    b.bg.setFillStyle(fill);
+    if (label !== null) b.txt.setText(label);
+    b.txt.setColor(dim ? '#8a93ad' : '#ffffff');
+  }
+
+  buildSimPanel(W, H, ph, top, font) {
+    const ui = this.ui;
+    const ev = this.game.events;
+    const t = this.tribute;
+    const pad = 8;
+    const gap = 4;
+    const LW = 92;
+    const RW = 160;
+    const U = { cells: [], speedBtns: [], actBtns: {}, lastKey: {} };
+    this.simUI = U;
+
+    // Bars are drawn into one shared graphics object
+    U.g = this.add.graphics();
+    ui.add(U.g);
+
+    // Left: portrait, name, clock
+    const fs = Math.max(48, Math.min(64, ph - 48));
+    const fcx = pad + LW / 2;
+    ui.add(this.add.rectangle(fcx, top + pad + fs / 2, fs, fs, 0x1d2236).setStrokeStyle(2, 0x8fa3cc));
+    const key = TLT.CharacterSprite.ensure(this, t.appearance);
+    ui.add(this.add.image(fcx, top + pad + fs - 2, key).setOrigin(0.5, 1).setScale(fs >= 62 ? 2 : 1));
+
+    const nm = t.identity.firstName + ' ' + (t.identity.lastName || '').charAt(0) + '.';
+    const name = this.add.text(fcx, top + pad + fs + 3, nm, {
+      fontFamily: font, fontSize: '11px', fontStyle: 'bold', color: '#ffe9a0'
+    }).setOrigin(0.5, 0);
+    if (name.width > LW) name.setScale(LW / name.width);
+    U.clock = this.add.text(fcx, top + pad + fs + 16, '', {
+      fontFamily: font, fontSize: '12px', fontStyle: 'bold', color: '#ffffff'
+    }).setOrigin(0.5, 0);
+    ui.add([name, U.clock]);
+
+    // Middle: seven need bars in two columns, plus a status cell
+    const x0 = pad + LW + pad;
+    const x1 = W - pad - RW - pad;
+    const cw = Math.floor((x1 - x0 - 8) / 2);
+    const rowH = Math.floor((ph - 2 * pad) / 4);
+    const bh = rowH - 6;
+    const labW = 52;
+    const valW = 26;
+    const defs = [
+      ['hunger', 'HUNGER'], ['thirst', 'THIRST'], ['energy', 'ENERGY'], ['fatigue', 'FATIGUE'],
+      ['health', 'HEALTH'], ['mood', 'MOOD'], ['stress', 'STRESS']
+    ];
+
+    defs.forEach((d, i) => {
+      const col = i < 4 ? 0 : 1;
+      const row = i < 4 ? i : i - 4;
+      const cx = x0 + col * (cw + 8);
+      const cy = top + pad + row * rowH + rowH / 2;
+      const label = this.add.text(cx, cy, d[1], {
+        fontFamily: font, fontSize: '11px', fontStyle: 'bold', color: '#ffe9a0'
+      }).setOrigin(0, 0.5);
+      const val = this.add.text(cx + cw, cy, '', {
+        fontFamily: font, fontSize: '11px', fontStyle: 'bold', color: '#ffffff'
+      }).setOrigin(1, 0.5);
+      ui.add([label, val]);
+      U.cells.push({
+        key: d[0], label: label, val: val,
+        bx: cx + labW, by: Math.round(cy - bh / 2), bw: cw - labW - valW, bh: bh,
+        lastCol: '', lastVal: ''
+      });
+    });
+
+    U.status = this.add.text(x0 + (cw + 8), top + pad + 3 * rowH + rowH / 2, '', {
+      fontFamily: font, fontSize: '11px', fontStyle: 'bold', color: '#cfe0ff'
+    }).setOrigin(0, 0.5);
+    ui.add(U.status);
+
+    // Right: speed buttons and action buttons
+    const rx = W - pad - RW;
+    const sh = 28;
+    const sw = (RW - 3 * gap) / 4;
+    ['II', '1x', '2x', '3x'].forEach((label, i) => {
+      const b = this.simButton(ui, rx + i * (sw + gap) + sw / 2, top + pad + sh / 2, sw, sh, label, 13,
+        () => ev.emit('tlt-sim-cmd', 'speed', TLT.SimConfig.SPEEDS[i]));
+      U.speedBtns.push(b);
+    });
+
+    const ay = top + pad + sh + 6;
+    const ah = Math.floor((top + ph - pad - 2 - ay - gap) / 2);
+    const aw = (RW - gap) / 2;
+    [['eat', 'EAT'], ['drink_water', 'DRINK'], ['rest', 'REST'], ['sleep', 'SLEEP']].forEach((a, i) => {
+      const col = i % 2;
+      const row = Math.floor(i / 2);
+      const b = this.simButton(ui, rx + col * (aw + gap) + aw / 2, ay + row * (ah + gap) + ah / 2, aw, ah, a[1], 12,
+        () => ev.emit('tlt-sim-cmd', 'action', a[0]));
+      U.actBtns[a[0]] = b;
+    });
+
+    // Top center: simulation menu button
+    this.simButton(ui, W / 2, 8 + 14, 80, 28, 'MENU', 13, () => this.openOverlay());
+    this.menuBtnRect = { x: W / 2 - 40, y: 8, w: 80, h: 28 };
+  }
+
+  applySnapshot(s) {
+    const U = this.simUI;
+    if (!U || !U.g || !U.g.active) return;
+    const SP = TLT.SimConfig.SPEEDS;
+    const GOLD = 0xb8902c;
+    const BTN = 0x56688f;
+    const OFF = 0x363c52;
+
+    U.g.clear();
+    U.cells.forEach((c) => {
+      const v = s[c.key];
+      const lvl = TLT.Needs.level(c.key, v);
+      const col = lvl === 'critical' ? 0xd8504a : (lvl === 'warn' ? 0xe0b040 : 0x4a8a5a);
+
+      U.g.fillStyle(0x1d2236, 1);
+      U.g.fillRect(c.bx, c.by, c.bw, c.bh);
+      U.g.lineStyle(1, 0x4a5a85, 1);
+      U.g.strokeRect(c.bx, c.by, c.bw, c.bh);
+      const fw = Math.round((c.bw - 4) * v / 100);
+      if (fw > 0) {
+        U.g.fillStyle(col, 1);
+        U.g.fillRect(c.bx + 2, c.by + 2, fw, c.bh - 4);
+      }
+
+      const lc = lvl === 'critical' ? '#ff7a70' : (lvl === 'warn' ? '#ffd060' : '#ffe9a0');
+      if (c.lastCol !== lc) { c.label.setColor(lc); c.lastCol = lc; }
+      const vt = (lvl === 'critical' ? '!' : '') + Math.round(v);
+      if (c.lastVal !== vt) {
+        c.val.setText(vt);
+        c.val.setColor(lvl === 'critical' ? '#ff7a70' : '#ffffff');
+        c.lastVal = vt;
+      }
+    });
+
+    if (U.clock.text !== s.clockText) U.clock.setText(s.clockText);
+
+    const names = { idle: 'Idle', walking: 'Walking', working: 'Working', resting: 'Resting', sleeping: 'Sleeping' };
+    let st = s.speed === 0 ? 'PAUSED' : (names[s.activity] || 'Idle') + ' ' + s.speed + 'x';
+    if (s.efficiency < 0.9) st += ' SLOW';
+    if (U.status.text !== st) U.status.setText(st);
+
+    U.speedBtns.forEach((b, i) => {
+      const k = 'sp' + (s.speed === SP[i]);
+      if (U.lastKey['s' + i] !== k) {
+        U.lastKey['s' + i] = k;
+        this.restyle(b, s.speed === SP[i] ? GOLD : BTN, null, false);
+      }
+    });
+
+    const acts = {
+      eat: { label: 'EAT x' + s.supplies.food, dim: s.supplies.food <= 0 },
+      drink_water: { label: 'DRINK x' + s.supplies.water, dim: s.supplies.water <= 0 },
+      rest: { label: 'REST', dim: false },
+      sleep: { label: 'SLEEP', dim: false }
+    };
+    Object.keys(acts).forEach((id) => {
+      const a = acts[id];
+      const active = s.activeAction === id;
+      const k = a.label + '|' + a.dim + '|' + active;
+      if (U.lastKey[id] !== k) {
+        U.lastKey[id] = k;
+        this.restyle(U.actBtns[id], active ? GOLD : (a.dim ? OFF : BTN), a.label, a.dim && !active);
+      }
+    });
+  }
+
+  // ---------- simulation menu overlay ----------
+
+  openOverlay() {
+    if (this.overlayOpen || !this.simMode) return;
+    this.overlayOpen = true;
+    this.game.events.emit('tlt-sim-cmd', 'menu-open');
+
+    const W = this.scale.width;
+    const H = this.scale.height;
+    const font = '"Courier New", monospace';
+    const g = this.add.container(0, 0).setDepth(60);
+    this.overlayGroup = g;
+
+    g.add(this.add.rectangle(W / 2, H / 2, W, H, 0x000000, 0.6).setInteractive());
+
+    const items = [
+      ['SAVE NOW', 'save'], ['+SUPPLIES', 'supplies'],
+      ['STARVE (test)', 'starve'], ['PARCH (test)', 'parch'],
+      ['EXHAUST (test)', 'exhaust'], ['RESET NEEDS', 'reset'],
+      ['EXIT SIM', 'exit'], ['CLOSE', null]
+    ];
+    const rows = 4;
+    const gy = 6;
+    const bw = Math.min(400, W - 24);
+    const bh = Math.max(28, Math.min(36, Math.floor((H - 24 - 30 - gy * (rows + 1)) / rows)));
+    const boxH = 30 + rows * (bh + gy) + gy;
+    const bx = (W - bw) / 2;
+    const by = Math.max(6, (H - boxH) / 2);
+    const cwid = (bw - 24) / 2;
+
+    g.add(this.add.rectangle(W / 2, by + boxH / 2, bw, boxH, 0x2c3550).setStrokeStyle(3, 0x8fa3cc));
+    g.add(this.add.text(W / 2, by + 15, 'SIMULATION MENU', {
+      fontFamily: font, fontSize: '14px', fontStyle: 'bold', color: '#ffe9a0'
+    }).setOrigin(0.5));
+
+    items.forEach((it, i) => {
+      const col = i % 2;
+      const row = Math.floor(i / 2);
+      const cx = bx + 8 + col * (cwid + 8) + cwid / 2;
+      const cy = by + 30 + gy + row * (bh + gy) + bh / 2;
+      const b = this.simButton(g, cx, cy, cwid, bh, it[0], 12, () => {
+        this.time.delayedCall(0, () => {
+          if (it[1] === 'exit') {
+            this.closeOverlay(false);
+            this.game.events.emit('tlt-sim-cmd', 'exit');
+          } else {
+            this.closeOverlay(true);
+            if (it[1]) this.game.events.emit('tlt-sim-cmd', it[1]);
+          }
+        });
+      });
+      if (it[1] === 'exit') this.restyle(b, 0x8f3a3a, null, false);
+    });
+  }
+
+  closeOverlay(resume) {
+    if (!this.overlayOpen) return;
+    this.overlayOpen = false;
+    if (this.overlayGroup) {
+      this.overlayGroup.destroy(true);
+      this.overlayGroup = null;
+    }
+    if (resume) this.game.events.emit('tlt-sim-cmd', 'menu-close');
+  }
+
+  // ---------- shared panels ----------
 
   // Test-reward counters (top-right)
   buildResources(W, font) {
