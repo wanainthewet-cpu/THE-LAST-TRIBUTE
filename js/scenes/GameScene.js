@@ -21,9 +21,12 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
     this.objects = [];
     this.sim = null;
     this.inventory = null;
+    this.equipment = null;
+    this.crafting = null;
     this.world = null;
     this.nodes = null;
     this.ground = null;
+    this.baseCapacity = 0;
     this.capacity = 0;
     this.invReadOnly = false;
     this.invWarned = false;
@@ -107,6 +110,8 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
     ctx.capacity = () => this.capacity;
     ctx.skill = (id) => this.skillValue(id);
     ctx.env = () => (this.sim ? this.sim.environment : null);
+    ctx.stationNear = (id) => this.stationNear(id);
+    ctx.openCrafting = (id) => this.game.events.emit('tlt-craft-open', id);
   }
 
   // Skill level (0-100) read from the permanent profile. The temporary dev
@@ -168,6 +173,10 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
       this.toast(def.name + ' cannot be dropped.');
       return;
     }
+    if (this.equipment && this.equipment.isEquipped(iid)) {
+      this.toast('Unequip the ' + def.name + ' before dropping it.');
+      return;
+    }
 
     qty = Math.max(1, Math.min(Math.floor(Number(qty)) || 1, it.qty));
     const opts = TLT.Inventory.cleanOpts(it);
@@ -212,7 +221,115 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
     this.toast(speed === 0 ? 'Queued ' + def.name + '. Time is paused: tap 1x to start.' : 'Using ' + def.name + '...');
   }
 
+  // ---------- equipment ----------
+
+  slotName(id) {
+    const sl = TLT.CraftConfig.SLOTS.find((x) => x.id === id);
+    return sl ? sl.name : id;
+  }
+
+  // Carrying capacity = Strength-based base + equipped bonuses
+  refreshCapacity() {
+    const bonus = this.equipment ? this.equipment.bonus() : 0;
+    this.capacity = Math.round((this.baseCapacity + bonus) * 10) / 10;
+  }
+
+  equipItem(iid) {
+    if (!this.inventory || !this.equipment) return;
+    const eq = this.equipment;
+    const before = eq.bonus();
+    const r = eq.equip(iid);
+    if (!r.ok) {
+      this.toast(r.reason);
+      this.emitInv();
+      return;
+    }
+    const after = eq.bonus();
+    if (after < before && this.inventory.totalWeight() > this.baseCapacity + after + 1e-6) {
+      eq.slots[r.slot] = r.replaced;      // undo: it would leave you overloaded
+      this.toast('You carry too much to swap that backpack.');
+      return;
+    }
+    const def = TLT.Items.get(this.inventory.get(iid).defId);
+    this.afterInvChange();
+    let msg = 'Equipped ' + def.name + ' (' + this.slotName(r.slot) + ').';
+    if (after > before) msg += ' Capacity +' + (Math.round((after - before) * 10) / 10) + ' kg.';
+    this.toast(msg);
+  }
+
+  unequipItem(slot) {
+    if (!this.inventory || !this.equipment) return;
+    const eq = this.equipment;
+    const iid = eq.slots[slot];
+    const it = iid ? this.inventory.get(iid) : null;
+    if (!it) { this.afterInvChange(); return; }
+
+    const def = TLT.Items.get(it.defId);
+    const before = eq.bonus();
+    eq.slots[slot] = null;
+    const after = eq.bonus();
+    const limit = this.baseCapacity + after;
+    if (after < before && this.inventory.totalWeight() > limit + 1e-6) {
+      eq.slots[slot] = iid;
+      const over = Math.round((this.inventory.totalWeight() - limit) * 10) / 10;
+      this.toast('You carry too much to take off the ' + def.name + '. Drop at least ' + over + ' kg first.');
+      return;
+    }
+    this.afterInvChange();
+    this.toast('Unequipped ' + def.name + '. It is back in your pack.');
+  }
+
+  stationNear(id) {
+    const p = this.player;
+    return this.objects.some((o) => o.def && o.def.station === id && o.inRange(p.gx, p.gy));
+  }
+
+  // ---------- crafting ----------
+
+  queuedCrafts(id) {
+    const a = 'craft_' + id;
+    return this.queue.jobs.filter((j) => !j.obj && j.actionId === a).length;
+  }
+
+  emitCraft() {
+    if (!this.inventory || !this.crafting) return;
+    this.game.events.emit('tlt-craft-data', {
+      title: this.stationNear('workbench') ? 'CRAFTING - WORKBENCH' : 'CRAFTING',
+      weight: this.inventory.totalWeight(),
+      capacity: this.capacity,
+      recipes: TLT.Craft.viewData(this.queue.ctx, (id) => this.queuedCrafts(id))
+    });
+  }
+
+  // Validates, then queues the craft in the existing action queue
+  craftRecipe(id) {
+    const r = TLT.Recipes.get(id);
+    if (!r || !this.inventory) return;
+
+    const why = TLT.Craft.check(r, this.queue.ctx, this.queuedCrafts(id) + 1);
+    if (why) {
+      this.toast(why);
+      this.emitCraft();
+      return;
+    }
+    const res = this.queue.enqueue(null, 'craft_' + id);
+    if (!res.ok) {
+      this.toast(res.reason);
+      this.emitCraft();
+      return;
+    }
+    this.game.events.emit('tlt-craft-close');
+    const speed = this.menuResume !== null ? this.menuResume : this.sim.clock.speed;
+    this.toast(speed === 0 ? 'Queued ' + r.name + '. Time is paused: tap 1x to start.' : 'Crafting ' + r.name + '...');
+  }
+
+  // ---------- saving the pack ----------
+
   afterInvChange() {
+    if (this.equipment) {
+      this.equipment.validate();
+      this.refreshCapacity();
+    }
     this.saveInv();
     this.emitInv();
     this.emitSnapshot();
@@ -224,20 +341,24 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
       name: this.tribute.identity.firstName,
       capacity: this.capacity,
       weight: this.inventory.totalWeight(),
+      equipment: this.equipment ? this.equipment.toRecord() : {},
+      bonus: this.equipment ? this.equipment.bonus() : 0,
       items: this.inventory.items.map((i) => ({
         iid: i.iid, defId: i.defId, qty: i.qty, durability: i.durability, condition: i.condition
       }))
     });
   }
 
-  // One record holds the pack, the items on the ground and the resource nodes,
-  // so a pickup and its node change are saved together.
+  // One record holds the pack, equipment, recipes, the items on the ground and the
+  // resource nodes, so related changes are saved together.
   invRecord() {
     return {
       characterId: this.tribute.id,
       inventoryVersion: TLT.InvConfig.VERSION,
       starterGiven: true,
       items: this.inventory.toJSON(),
+      equipment: this.equipment ? this.equipment.toRecord() : {},
+      crafting: this.crafting ? this.crafting.toRecord() : null,
       world: {
         items: this.world.toRecords(),
         nodes: this.nodes ? this.nodes.toRecords() : []
@@ -264,10 +385,15 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
   // First visit: starter items + world items + full nodes. Later visits: load the saved record.
   initInventory(rec) {
     const cfg = TLT.InvConfig;
-    this.capacity = TLT.Carry.capacity(this.tribute);
-    this.inventory = TLT.Inventory.fromJSON(rec && rec.items);
-
     const failed = !!(rec && rec.__error);
+
+    this.baseCapacity = TLT.Carry.capacity(this.tribute);
+    this.inventory = TLT.Inventory.fromJSON(rec && rec.items);
+    this.equipment = new TLT.Equipment(this.inventory);
+    this.equipment.load(rec && !failed ? rec.equipment : null);
+    this.crafting = TLT.CraftState.load(rec && !failed ? rec.crafting : null);
+    this.refreshCapacity();
+
     if (!rec || failed) {
       if (failed) {
         this.invReadOnly = true;     // never overwrite data we could not read
@@ -290,8 +416,16 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
           this.saveInv();
         }
       }
+      if (!rec.crafting) {
+        // Saved before Phase 8: crafting starts with safe defaults
+        this.saveInv();
+        this.time.delayedCall(2600, () =>
+          this.toast('New: crafting and equipment! Tap CRAFT. A workbench stands near the center.', 5000));
+      }
     }
     this.queue.ctx.inventory = this.inventory;
+    this.queue.ctx.equipment = this.equipment;
+    this.queue.ctx.crafting = this.crafting;
   }
 
   migratePhase7() {
@@ -430,7 +564,7 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
         this.toast('Needs reset to starting values');
         break;
 
-      // ----- inventory -----
+      // ----- inventory and equipment -----
       case 'inv-refresh':
         this.emitInv();
         break;
@@ -441,6 +575,23 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
 
       case 'inv-drop':
         this.dropItem(arg, arg2);
+        break;
+
+      case 'inv-equip':
+        this.equipItem(arg);
+        break;
+
+      case 'inv-unequip':
+        this.unequipItem(arg);
+        break;
+
+      // ----- crafting -----
+      case 'craft-refresh':
+        this.emitCraft();
+        break;
+
+      case 'craft-do':
+        this.craftRecipe(arg);
         break;
 
       // ----- environment -----
@@ -478,6 +629,39 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
         this.world.seed(TLT.InvConfig.WORLD_SPAWNS);
         this.afterInvChange();
         this.toast('Dev: world items reset');
+        break;
+
+      case 'dev-craftkit': {
+        if (!this.inventory) break;
+        let n = 0;
+        [['stone', 4], ['stick', 4], ['branch', 3], ['wild_plant', 12], ['medicinal_herb', 2]].forEach((k) => {
+          n += this.giveItem(k[0], k[1]).added;
+        });
+        this.toast('Dev: added ' + n + ' crafting materials (limited by weight)');
+        break;
+      }
+
+      case 'dev-wear': {
+        if (!this.inventory) break;
+        let n = 0;
+        this.inventory.items.forEach((it) => {
+          const d = TLT.Items.get(it.defId);
+          if (!TLT.Dur.has(d)) return;
+          if (arg === 'damage') it.durability = Math.min(TLT.Dur.value(it, d), 5);
+          else if (arg === 'break') it.durability = 0;
+          else it.durability = null;
+          n++;
+        });
+        this.afterInvChange();
+        this.toast('Dev: ' + arg + ' applied to ' + n + ' durable item(s)');
+        break;
+      }
+
+      case 'dev-recipes':
+        if (!this.crafting) break;
+        if (arg === 'unlock') this.crafting.unlockAll(); else this.crafting.reset();
+        this.afterInvChange();
+        this.toast(arg === 'unlock' ? 'Dev: all recipes unlocked' : 'Dev: recipes reset to the starting set');
         break;
 
       case 'dev-nodes':
@@ -701,7 +885,7 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
 
   // Fixed test layout (random generation comes in a later phase).
   // In a simulation the two bushes are replaced by persistent berry-bush nodes,
-  // and a lake plus the resource nodes are added.
+  // and a lake, the resource nodes and a workbench are added.
   spawnObjects() {
     const sim = !!this.tribute;
     const layout = [
@@ -730,6 +914,9 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
 
     this.nodes = new TLT.NodeManager(this);
     this.nodes.spawnAll();
+
+    const wb = TLT.CraftConfig.WORKBENCH;
+    this.objects.push(new TLT.WorldObject(this, 'workbench', wb.tx, wb.ty));
   }
 
   // ---------- tap handling ----------
@@ -739,7 +926,7 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
     const ui = this.scene.get('UIScene');
     const hit = (ui && ui.ready) ? ui.hitTest(pointer.x, pointer.y) : null;
 
-    // Tap on the open menu, inventory or overlay: their own buttons handle it
+    // Tap on the open menu, inventory, crafting screen or overlay: their own buttons handle it
     if (hit === 'menu') return;
 
     // Tap on the bottom panel or other UI: close the menu, do nothing else
