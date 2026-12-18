@@ -553,7 +553,7 @@ TLT.UIScene = class UIScene extends Phaser.Scene {
 
     // [label, command, arg, arg2]. Tabs marked (dev) are development test tools.
     const fxLabel = 'FX: ' + TLT.EnvConfig.FX.quality.toUpperCase();
-    const tabs = ['GAME', 'ITEMS dev', 'WORLD dev', 'NODES dev', 'CRAFT dev'];
+    const tabs = ['GAME', 'ITEMS dev', 'WORLD dev', 'NODES dev', 'CRAFT dev', 'WILD dev'];
     const lists = [
       [
         ['SAVE NOW', 'save'], ['STARVE (test)', 'starve'], ['PARCH (test)', 'parch'],
@@ -583,6 +583,15 @@ TLT.UIScene = class UIScene extends Phaser.Scene {
         ['DAMAGE TOOLS', 'dev-wear', 'damage'], ['BREAK TOOLS', 'dev-wear', 'break'],
         ['RESTORE TOOLS', 'dev-wear', 'restore'], ['UNLOCK RECIPES', 'dev-recipes', 'unlock'],
         ['RESET RECIPES', 'dev-recipes', 'reset'], ['SKILL +40', 'dev-skill', 40], ['SKILL NORMAL', 'dev-skill', 0]
+      ],
+      [
+        ['SPAWN DEER', 'wild-spawn', 'deer'], ['SPAWN RABBIT', 'wild-spawn', 'rabbit'],
+        ['SPAWN WOLF', 'wild-spawn', 'wolf'], ['SPAWN BIRD', 'wild-spawn', 'bird'],
+        ['HUNGRY ALL', 'wild-needs', 'hunger'], ['THIRSTY ALL', 'wild-needs', 'thirst'],
+        ['TIRED ALL', 'wild-needs', 'tired'], ['CALM ALL', 'wild-calm'],
+        ['BANG! (noise)', 'wild-noise'], ['SHOW STATES', 'wild-debug'],
+        ['WILDLIFE INFO', 'wild-info'], ['CLEAR ANIMALS', 'wild-clear'],
+        ['RESET WILDLIFE', 'wild-reset'], ['SKILL +40', 'dev-skill', 40], ['SKILL NORMAL', 'dev-skill', 0]
       ]
     ];
     const items = lists[this.overlayTab];
