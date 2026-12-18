@@ -22,6 +22,7 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
     this.sim = null;
     this.inventory = null;
     this.world = null;
+    this.nodes = null;
     this.ground = null;
     this.capacity = 0;
     this.invReadOnly = false;
@@ -29,6 +30,8 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
     this.snapTimer = 0;
     this.saveTimer = 0;
     this.menuResume = null;
+    this.lastMin = null;
+    this.skillBonus = 0;       // development only, never saved
 
     TLT.Layout.simMode = !!this.tribute;
     TLT.Session.simTribute = this.tribute;
@@ -101,6 +104,18 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
     ctx.giveItem = (defId, qty, opts) => this.giveItem(defId, qty, opts);
     ctx.pickupItem = (w, qty) => this.pickupItem(w, qty);
     ctx.inventoryChanged = () => this.afterInvChange();
+    ctx.capacity = () => this.capacity;
+    ctx.skill = (id) => this.skillValue(id);
+    ctx.env = () => (this.sim ? this.sim.environment : null);
+  }
+
+  // Skill level (0-100) read from the permanent profile. The temporary dev
+  // bonus is added on top and is never written anywhere.
+  skillValue(id) {
+    if (!id) return 0;
+    const sk = this.tribute && this.tribute.skills && this.tribute.skills.values;
+    const v = (sk && typeof sk[id] === 'number') ? sk[id] : 0;
+    return Math.max(0, Math.min(100, v + this.skillBonus));
   }
 
   // Message explaining why not even one unit fits, or null if it fits
@@ -215,13 +230,18 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
     });
   }
 
+  // One record holds the pack, the items on the ground and the resource nodes,
+  // so a pickup and its node change are saved together.
   invRecord() {
     return {
       characterId: this.tribute.id,
       inventoryVersion: TLT.InvConfig.VERSION,
       starterGiven: true,
       items: this.inventory.toJSON(),
-      world: { items: this.world.toRecords() },
+      world: {
+        items: this.world.toRecords(),
+        nodes: this.nodes ? this.nodes.toRecords() : []
+      },
       savedAt: Date.now()
     };
   }
@@ -241,7 +261,7 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
     );
   }
 
-  // First visit: starter items + world items. Later visits: load the saved record.
+  // First visit: starter items + world items + full nodes. Later visits: load the saved record.
   initInventory(rec) {
     const cfg = TLT.InvConfig;
     this.capacity = TLT.Carry.capacity(this.tribute);
@@ -253,13 +273,34 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
         this.invReadOnly = true;     // never overwrite data we could not read
         this.time.delayedCall(1500, () => this.toast('Could not read your saved pack. Changes will not be saved.'));
       }
-      cfg.STARTER.forEach((s) => this.inventory.add(s.defId, s.qty, Infinity));
+      cfg.STARTER.concat(TLT.ResConfig.STARTER_EXTRA).forEach((s) => this.inventory.add(s.defId, s.qty, Infinity));
       this.world.seed(cfg.WORLD_SPAWNS);
+      if (this.nodes) this.nodes.load(null);
       this.saveInv();
     } else {
       this.world.load(rec.world && rec.world.items);
+      const nrec = rec.world && rec.world.nodes;
+      if (this.nodes) {
+        if (Array.isArray(nrec)) {
+          this.nodes.load(nrec);
+        } else {
+          // Saved before Phase 7: add full nodes and a couple of empty bottles, once
+          this.nodes.load(null);
+          this.migratePhase7();
+          this.saveInv();
+        }
+      }
     }
     this.queue.ctx.inventory = this.inventory;
+  }
+
+  migratePhase7() {
+    TLT.ResConfig.MIGRATION_ITEMS.forEach((m) => {
+      const spot = this.world.findDropSpot(m.defId, {}, m.tx + 0.5, m.ty + 0.5);
+      if (spot) this.world.commitDrop(spot, m.defId, m.qty, {});
+    });
+    this.time.delayedCall(2200, () =>
+      this.toast('New: gatherable plants, stones and water. Empty bottles lie near the center.', 5000));
   }
 
   // ---------- simulation ----------
@@ -284,6 +325,7 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
       this.sim.environment.biome = this.biomeAtPlayer();
       this.ground.update(this.sim.environment.wet);
       this.initInventory(invRec);
+      this.lastMin = this.sim.clock.minutes;
       this.emitSnapshot();
       this.emitInv();
 
@@ -338,7 +380,7 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
     switch (cmd) {
       case 'speed':
         sim.clock.setSpeed(arg);
-        if (arg === 0) this.saveSim();
+        if (arg === 0) { this.saveSim(); this.saveInv(); }
         break;
 
       case 'action': {
@@ -438,6 +480,26 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
         this.toast('Dev: world items reset');
         break;
 
+      case 'dev-nodes':
+        if (!this.nodes) break;
+        if (arg === 'deplete') {
+          this.nodes.depleteAll();
+          this.toast('Dev: all resource nodes depleted');
+        } else if (arg === 'refill') {
+          this.nodes.refillAll();
+          this.toast('Dev: all resource nodes refilled');
+        } else if (arg === 'regen') {
+          this.nodes.tick(arg2, 0);
+          this.toast('Dev: regrowth advanced by ' + (arg2 / 60) + ' game hours (regrowing nodes only)');
+        }
+        this.afterInvChange();
+        break;
+
+      case 'dev-skill':
+        this.skillBonus = arg;
+        this.toast(arg === 0 ? 'Dev: skills back to normal' : 'Dev: all skills +' + arg + ' (temporary, not saved)');
+        break;
+
       case 'env-weather':
         if (sim.environment.setWeather(arg, sim.clock.minutes)) {
           this.toast('Dev: weather set to ' + TLT.EnvConfig.WEATHER[arg].name + ' (blends in over ~45 game min)');
@@ -445,8 +507,8 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
         break;
 
       case 'env-skip': {
-        const t = sim.jumpToHour(arg);
-        this.toast('Dev: time skipped to ' + sim.clock.label() + ' (needs not advanced)');
+        sim.jumpToHour(arg);
+        this.toast('Dev: time skipped to ' + sim.clock.label() + ' (needs not advanced, plants regrow)');
         this.saveSim();
         break;
       }
@@ -512,6 +574,7 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
       eff = sim.efficiency();
       this.afterSimStep(delta);
       this.applyWind(time);
+      this.tickNodes();
     }
 
     // Without a simulation this is exactly the Phase 2 behavior
@@ -530,6 +593,16 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
     }
   }
 
+  // Regrowth follows the simulation clock: no minutes pass while paused
+  tickNodes() {
+    if (!this.nodes) return;
+    const m = this.sim.clock.minutes;
+    if (this.lastMin === null) { this.lastMin = m; return; }
+    const dt = m - this.lastMin;
+    this.lastMin = m;
+    if (dt > 0) this.nodes.tick(dt, this.sim.environment.cur.rain);
+  }
+
   // Trees and bushes sway with the wind
   applyWind(time) {
     const wind = this.sim.environment.cur.wind;
@@ -537,7 +610,9 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
     const speed = 700 - wind * 300;
     for (let i = 0; i < this.objects.length; i++) {
       const o = this.objects[i];
-      if (!o.sprite || (o.typeKey !== 'tree' && o.typeKey !== 'bush')) continue;
+      if (!o.sprite) continue;
+      const k = o.typeKey;
+      if (k !== 'tree' && k !== 'bush' && k !== 'berry_bush' && k !== 'fruit_plant') continue;
       o.sprite.setAngle(amp > 0.05 ? Math.sin(time / speed + o.gx * 1.7) * amp : 0);
     }
   }
@@ -561,6 +636,7 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
       if (this.saveTimer >= C.AUTOSAVE_SECONDS * 1000) {
         this.saveTimer = 0;
         this.saveSim();
+        this.saveInv();      // also stores regrowth progress
       }
     }
   }
@@ -623,21 +699,37 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
     this.ground = new TLT.GroundLayer(this, !!this.tribute);
   }
 
-  // Fixed test layout (random generation comes in a later phase)
+  // Fixed test layout (random generation comes in a later phase).
+  // In a simulation the two bushes are replaced by persistent berry-bush nodes,
+  // and a lake plus the resource nodes are added.
   spawnObjects() {
+    const sim = !!this.tribute;
     const layout = [
       ['river', 0, 2, { w: 1, h: 8 }],
       ['tree', 3, 3],
       ['tree', 9, 2],
-      ['tree', 8, 9],
-      ['bush', 3, 6],
-      ['bush', 7, 4],
-      ['rock', 6, 9],
-      ['rock', 10, 5],
-      ['woodpile', 5, 2]
+      ['tree', 8, 9]
     ];
+    if (!sim) layout.push(['bush', 3, 6], ['bush', 7, 4]);
+    layout.push(['rock', 6, 9], ['rock', 10, 5], ['woodpile', 5, 2]);
 
     this.objects = layout.map((e) => new TLT.WorldObject(this, e[0], e[1], e[2], e[3]));
+    if (!sim) return;
+
+    TLT.ResConfig.WATER.forEach((w) => {
+      this.objects.push(new TLT.WorldObject(this, w.type, w.tx, w.ty, { w: w.w, h: w.h }));
+    });
+
+    // Every water source can fill an empty bottle
+    this.objects.forEach((o) => {
+      if (o.def.resource === 'water' && o.actions.indexOf('collect_water') < 0) {
+        o.actions.push('collect_water');
+        o.infoText = (ctx) => TLT.Gather.waterInfo(o, ctx);
+      }
+    });
+
+    this.nodes = new TLT.NodeManager(this);
+    this.nodes.spawnAll();
   }
 
   // ---------- tap handling ----------
@@ -662,7 +754,7 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
     const previous = this.menuObject;
     if (previous) this.closeMenu();
 
-    // Tapped an object or an item?
+    // Tapped an object, a resource node or an item?
     const obj = this.pickObject(wp.x, wp.y, grid.x, grid.y);
     if (obj) {
       if (obj !== previous) this.openMenu(obj, pointer);
@@ -727,7 +819,8 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
 
     this.menuObject = obj;
     this.showSelection(obj);
-    if (obj.isItem) this.toast(obj.infoText(), 4500);   // name, description, quantity, weight
+    // Items, resource nodes and water sources describe themselves when tapped
+    if (obj.infoText) this.toast(obj.infoText(this.queue.ctx), 4500);
     this.game.events.emit('tlt-open-menu', {
       objectId: obj.id,
       name: obj.menuTitle || obj.name,
