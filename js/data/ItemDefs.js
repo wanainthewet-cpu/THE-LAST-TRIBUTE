@@ -4,8 +4,8 @@ window.TLT = window.TLT || {};
 //   use      : action id run by "Use" (null = no effect implemented yet)
 //   useNote  : message shown when Use has no effect yet
 //   props    : numbers for gameplay systems (hunger/thirst are used now;
-//              plant = 'edible' | 'medicinal' | 'unknown'; leaves = item left behind
-//              when used; container = can be filled at water)
+//              plant, leaves, container; maxDurability = wears with use;
+//              equip = slots it can be worn in; capacityBonus = extra kg when equipped)
 TLT.Items = (function () {
   const CATEGORIES = {
     food:     { name: 'Food',     color: 0x6ec96a },
@@ -17,6 +17,8 @@ TLT.Items = (function () {
     clothing: { name: 'Clothing', color: 0x9a8ad0 },
     misc:     { name: 'Misc',     color: 0x9aa0b0 }
   };
+
+  const SLOT_NAMES = { main_hand: 'Main Hand', off_hand: 'Off Hand', backpack: 'Backpack' };
 
   function def(o) {
     return {
@@ -57,16 +59,16 @@ TLT.Items = (function () {
     def({ id: 'kitchen_knife', name: 'Kitchen Knife', category: 'weapon',
       desc: 'A sharp knife. Handy for cutting, and for worse.',
       weight: 0.3, maxStack: 1,
-      props: { damage: 4, maxDurability: 100 } }),
+      props: { damage: 4, maxDurability: 100, equip: ['main_hand', 'off_hand'] } }),
 
     def({ id: 'rope', name: 'Rope', category: 'material',
       desc: 'A sturdy length of rope. Useful for snares and shelter.',
       weight: 0.5, maxStack: 5 }),
 
     def({ id: 'small_backpack', name: 'Small Backpack', category: 'clothing',
-      desc: 'A worn canvas backpack. It will carry more once equipping exists.',
+      desc: 'A worn canvas backpack. Equip it in the Backpack slot to carry more.',
       weight: 0.8, maxStack: 1,
-      props: { capacityBonus: 4 } }),
+      props: { capacityBonus: 4, equip: ['backpack'] } }),
 
     def({ id: 'wild_berries', name: 'Wild Berries', category: 'food',
       desc: 'Red berries picked from a bush. Sweet, but not very filling.',
@@ -76,8 +78,6 @@ TLT.Items = (function () {
     def({ id: 'firewood', name: 'Firewood', category: 'material',
       desc: 'Dry chopped logs. Good for a future fire.',
       weight: 1.2, maxStack: 10 }),
-
-    // ----- Phase 7 -----
 
     def({ id: 'empty_bottle', name: 'Empty Bottle', category: 'tool',
       desc: 'An empty plastic bottle. Fill it at a river or lake.',
@@ -96,7 +96,7 @@ TLT.Items = (function () {
       props: { heal: 6, plant: 'medicinal' } }),
 
     def({ id: 'wild_plant', name: 'Wild Plant', category: 'material',
-      desc: 'Common green plants. You cannot tell if any are safe to eat, so do not.',
+      desc: 'Common green plants. You cannot tell if any are safe to eat, so do not. The fibres are good for binding.',
       weight: 0.04, maxStack: 30,
       props: { plant: 'unknown' } }),
 
@@ -110,7 +110,24 @@ TLT.Items = (function () {
 
     def({ id: 'stone', name: 'Stone', category: 'material',
       desc: 'A hand-sized stone. Heavy, but useful.',
-      weight: 0.5, maxStack: 10 })
+      weight: 0.5, maxStack: 10 }),
+
+    // ----- Phase 8 -----
+
+    def({ id: 'stone_knife', name: 'Stone Knife', category: 'tool',
+      desc: 'A sharp stone flake bound to a stick. Cuts and shapes wood, and wears out with use.',
+      weight: 0.25, maxStack: 1,
+      props: { maxDurability: 40, equip: ['main_hand', 'off_hand'] } }),
+
+    def({ id: 'stone_axe', name: 'Stone Axe', category: 'tool',
+      desc: 'A heavy stone head lashed to a branch. Splits wood, and wears out with use.',
+      weight: 1.2, maxStack: 1,
+      props: { maxDurability: 60, equip: ['main_hand'] } }),
+
+    def({ id: 'wooden_spear', name: 'Wooden Spear', category: 'weapon',
+      desc: 'A sharpened branch with a stone tip. Weapons are not active yet.',
+      weight: 1.0, maxStack: 1,
+      props: { damage: 5, maxDurability: 30, equip: ['main_hand'] } })
   ];
 
   const map = {};
@@ -143,7 +160,9 @@ TLT.Items = (function () {
       if (p.container) out.push('Container: fill it at a river or lake');
       if (p.heal) out.push('Healing: ' + p.heal + ' (not active yet)');
       if (p.damage) out.push('Damage: ' + p.damage + ' (not active yet)');
-      if (p.capacityBonus) out.push('Pack bonus: +' + p.capacityBonus + ' kg (not active yet)');
+      if (p.maxDurability) out.push('Durability: up to ' + p.maxDurability + ' (wears with use)');
+      if (p.equip) out.push('Equips to: ' + p.equip.map(function (s) { return SLOT_NAMES[s] || s; }).join(' / '));
+      if (p.capacityBonus) out.push('Carry capacity +' + p.capacityBonus + ' kg while equipped');
       out.push('Max stack: ' + d.maxStack + '   ' + (d.consumable ? 'Consumable' : 'Reusable'));
       out.push('Weight: ' + r2(d.weight) + ' kg each');
       return out;
