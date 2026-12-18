@@ -509,7 +509,7 @@ TLT.UIScene = class UIScene extends Phaser.Scene {
 
     // [label, command, arg, arg2]. Tabs marked (dev) are development test tools.
     const fxLabel = 'FX: ' + TLT.EnvConfig.FX.quality.toUpperCase();
-    const tabs = ['GAME', 'ITEMS (dev)', 'WORLD (dev)'];
+    const tabs = ['GAME', 'ITEMS (dev)', 'WORLD (dev)', 'NODES (dev)'];
     const lists = [
       [
         ['SAVE NOW', 'save'], ['STARVE (test)', 'starve'], ['PARCH (test)', 'parch'],
@@ -526,6 +526,12 @@ TLT.UIScene = class UIScene extends Phaser.Scene {
         ['> NOON 12:00', 'env-skip', 12], ['> DUSK 18:30', 'env-skip', 18.5], ['> NIGHT 00:00', 'env-skip', 0],
         ['COLD -20C', 'env-temp', -20], ['HEAT +25C', 'env-temp', 25], ['TEMP NORMAL', 'env-temp', 0],
         ['SOAK GROUND', 'env-ground', 'soak'], ['DRY GROUND', 'env-ground', 'dry'], [fxLabel, 'env-fx']
+      ],
+      [
+        ['DEPLETE ALL', 'dev-nodes', 'deplete'], ['REFILL ALL', 'dev-nodes', 'refill'],
+        ['REGEN +3H', 'dev-nodes', 'regen', 180], ['REGEN +12H', 'dev-nodes', 'regen', 720],
+        ['+2 EMPTY BOTTLE', 'dev-add', 'empty_bottle', 2], ['+5 EMPTY BOTTLE', 'dev-add', 'empty_bottle', 5],
+        ['SKILL +40', 'dev-skill', 40], ['SKILL NORMAL', 'dev-skill', 0]
       ]
     ];
     const items = lists[this.overlayTab];
@@ -770,6 +776,7 @@ TLT.UIScene = class UIScene extends Phaser.Scene {
       const caption = this.add.text(cx, cy, a.label, {
         fontFamily: font, fontSize: '14px', fontStyle: 'bold', color: '#ffffff'
       }).setOrigin(0.5);
+      if (caption.width > mw - 20) caption.setScale((mw - 20) / caption.width);
 
       // Only count a tap that started on this button
       let pressed = false;
