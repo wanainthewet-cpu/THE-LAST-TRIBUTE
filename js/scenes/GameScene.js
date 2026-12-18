@@ -17,6 +17,7 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
     this.alive = true;
     this.marker = null;
     this.selection = null;
+    this.selectionFollow = null;
     this.menuObject = null;
     this.objects = [];
     this.sim = null;
@@ -25,6 +26,7 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
     this.crafting = null;
     this.world = null;
     this.nodes = null;
+    this.wildlife = null;
     this.ground = null;
     this.baseCapacity = 0;
     this.capacity = 0;
@@ -349,8 +351,8 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
     });
   }
 
-  // One record holds the pack, equipment, recipes, the items on the ground and the
-  // resource nodes, so related changes are saved together.
+  // One record holds the pack, equipment, recipes, the items on the ground, the
+  // resource nodes and the wildlife, so related changes are saved together.
   invRecord() {
     return {
       characterId: this.tribute.id,
@@ -361,7 +363,8 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
       crafting: this.crafting ? this.crafting.toRecord() : null,
       world: {
         items: this.world.toRecords(),
-        nodes: this.nodes ? this.nodes.toRecords() : []
+        nodes: this.nodes ? this.nodes.toRecords() : [],
+        wildlife: this.wildlife ? this.wildlife.toRecord() : null
       },
       savedAt: Date.now()
     };
@@ -394,6 +397,11 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
     this.crafting = TLT.CraftState.load(rec && !failed ? rec.crafting : null);
     this.refreshCapacity();
 
+    // Wildlife: restore the saved animals, or create the first population
+    const wrec = (rec && !failed && rec.world) ? rec.world.wildlife : null;
+    this.wildlife = new TLT.Wildlife(this);
+    this.wildlife.start(wrec);
+
     if (!rec || failed) {
       if (failed) {
         this.invReadOnly = true;     // never overwrite data we could not read
@@ -421,6 +429,12 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
         this.saveInv();
         this.time.delayedCall(2600, () =>
           this.toast('New: crafting and equipment! Tap CRAFT. A workbench stands near the center.', 5000));
+      }
+      if (!wrec) {
+        // Saved before Phase 9: the first animals appear now, once
+        this.saveInv();
+        this.time.delayedCall(3200, () =>
+          this.toast('New: wildlife! Tap an animal to observe or track it.', 5000));
       }
     }
     this.queue.ctx.inventory = this.inventory;
@@ -684,6 +698,67 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
         this.toast(arg === 0 ? 'Dev: skills back to normal' : 'Dev: all skills +' + arg + ' (temporary, not saved)');
         break;
 
+      // ----- wildlife dev tools -----
+      case 'wild-spawn': {
+        if (!this.wildlife) break;
+        const a = this.wildlife.spawnNear(arg);
+        if (a) this.toast('Dev: a ' + a.sp.name.toLowerCase() + ' appeared nearby');
+        else this.toast('Dev: no room or population limit reached');
+        this.saveInv();
+        break;
+      }
+
+      case 'wild-clear':
+        if (!this.wildlife) break;
+        this.closeMenu();
+        this.wildlife.clear();
+        this.saveInv();
+        this.toast('Dev: all animals removed');
+        break;
+
+      case 'wild-reset':
+        if (!this.wildlife) break;
+        this.closeMenu();
+        this.wildlife.clear();
+        this.wildlife.refresh();
+        this.wildlife.initialPopulation();
+        this.saveInv();
+        this.toast('Dev: wildlife reset. ' + this.wildlife.summary(), 4500);
+        break;
+
+      case 'wild-calm':
+        if (!this.wildlife) break;
+        this.wildlife.list.forEach((a) => { a.fear = 0; a.threat = null; });
+        this.toast('Dev: all animals calmed');
+        break;
+
+      case 'wild-needs':
+        if (!this.wildlife) break;
+        this.wildlife.list.forEach((a) => {
+          if (arg === 'hunger') a.hunger = 90;
+          else if (arg === 'thirst') a.thirst = 90;
+          else a.energy = 10;
+          a.timer = 0;
+        });
+        this.toast('Dev: all animals made ' + (arg === 'tired' ? 'tired' : arg === 'hunger' ? 'hungry' : 'thirsty'));
+        break;
+
+      case 'wild-noise':
+        if (!this.wildlife) break;
+        this.wildlife.makeNoise(this.player.gx, this.player.gy, 2.5);
+        this.toast('Dev: a loud noise! Animals nearby are startled.');
+        break;
+
+      case 'wild-debug':
+        if (!this.wildlife) break;
+        this.wildlife.debug = !this.wildlife.debug;
+        this.toast('Dev: state labels ' + (this.wildlife.debug ? 'ON (all animals revealed)' : 'OFF'));
+        break;
+
+      case 'wild-info':
+        if (this.wildlife) this.toast(this.wildlife.summary(), 5000);
+        break;
+
       case 'env-weather':
         if (sim.environment.setWeather(arg, sim.clock.minutes)) {
           this.toast('Dev: weather set to ' + TLT.EnvConfig.WEATHER[arg].name + ' (blends in over ~45 game min)');
@@ -758,7 +833,7 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
       eff = sim.efficiency();
       this.afterSimStep(delta);
       this.applyWind(time);
-      this.tickNodes();
+      this.tickWorld(ms, time, delta);
     }
 
     // Without a simulation this is exactly the Phase 2 behavior
@@ -766,6 +841,8 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
       this.player.update(ms * eff);
       this.queue.update(ms, eff);
     }
+
+    this.followSelection();
 
     const p = this.player;
     const status = p.working ? 'Working'
@@ -777,14 +854,15 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
     }
   }
 
-  // Regrowth follows the simulation clock: no minutes pass while paused
-  tickNodes() {
-    if (!this.nodes) return;
+  // Regrowth and wildlife follow the simulation clock: nothing happens while paused
+  tickWorld(ms, time, delta) {
     const m = this.sim.clock.minutes;
-    if (this.lastMin === null) { this.lastMin = m; return; }
-    const dt = m - this.lastMin;
-    this.lastMin = m;
-    if (dt > 0) this.nodes.tick(dt, this.sim.environment.cur.rain);
+    let dt = 0;
+    if (this.lastMin === null) this.lastMin = m;
+    else { dt = m - this.lastMin; this.lastMin = m; }
+
+    if (this.nodes && dt > 0) this.nodes.tick(dt, this.sim.environment.cur.rain);
+    if (this.wildlife) this.wildlife.update(ms, Math.max(0, dt), time, delta);
   }
 
   // Trees and bushes sway with the wind
@@ -820,7 +898,7 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
       if (this.saveTimer >= C.AUTOSAVE_SECONDS * 1000) {
         this.saveTimer = 0;
         this.saveSim();
-        this.saveInv();      // also stores regrowth progress
+        this.saveInv();      // also stores regrowth progress and wildlife
       }
     }
   }
@@ -941,7 +1019,7 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
     const previous = this.menuObject;
     if (previous) this.closeMenu();
 
-    // Tapped an object, a resource node or an item?
+    // Tapped an animal, an object, a resource node or an item?
     const obj = this.pickObject(wp.x, wp.y, grid.x, grid.y);
     if (obj) {
       if (obj !== previous) this.openMenu(obj, pointer);
@@ -963,7 +1041,7 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
     this.showMarker(tx, ty);
   }
 
-  // Frontmost object under the tap (items win over objects)
+  // Frontmost object under the tap (animals win over items, items over objects)
   pickObject(wx, wy, gx, gy) {
     let best = null;
     for (let i = 0; i < this.objects.length; i++) {
@@ -1006,8 +1084,8 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
 
     this.menuObject = obj;
     this.showSelection(obj);
-    // Items, resource nodes and water sources describe themselves when tapped
-    if (obj.infoText) this.toast(obj.infoText(this.queue.ctx), 4500);
+    // Items, resource nodes, water sources and animals describe themselves when tapped
+    if (obj.infoText) this.toast(obj.infoText(this.queue.ctx), obj.isAnimal ? 5500 : 4500);
     this.game.events.emit('tlt-open-menu', {
       objectId: obj.id,
       name: obj.menuTitle || obj.name,
@@ -1041,9 +1119,21 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
 
   // ---------- visual feedback ----------
 
-  // Pulsing outline around the selected object's tiles
+  // Pulsing outline around the selected object's tiles (a ring that follows an animal)
   showSelection(obj) {
     this.clearSelection();
+
+    if (obj.isAnimal) {
+      const ring = this.add.graphics().setDepth(-998);
+      ring.lineStyle(3, 0xffe9a0, 1);
+      ring.strokeEllipse(0, 0, 46, 22);
+      this.selection = ring;
+      this.selectionFollow = obj;
+      this.followSelection();
+      this.tweens.add({ targets: ring, alpha: { from: 1, to: 0.35 }, duration: 450, yoyo: true, repeat: -1 });
+      return;
+    }
+
     const iso = (x, y) => TLT.Iso.toScreen(x, y);
     const pts = [
       iso(obj.gx, obj.gy),
@@ -1066,7 +1156,16 @@ TLT.GameScene = class GameScene extends Phaser.Scene {
     });
   }
 
+  followSelection() {
+    const o = this.selectionFollow;
+    if (!o || !this.selection) return;
+    if (o.removed) { this.closeMenu(); return; }
+    const p = TLT.Iso.toScreen(o.gx, o.gy);
+    this.selection.setPosition(Math.round(p.x), Math.round(p.y) + 2);
+  }
+
   clearSelection() {
+    this.selectionFollow = null;
     if (!this.selection) return;
     this.tweens.killTweensOf(this.selection);
     this.selection.destroy();
