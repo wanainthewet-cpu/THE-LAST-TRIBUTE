@@ -4,7 +4,8 @@ window.TLT = window.TLT || {};
 //   use      : action id run by "Use" (null = no effect implemented yet)
 //   useNote  : message shown when Use has no effect yet
 //   props    : numbers for gameplay systems (hunger/thirst are used now;
-//              the rest are reserved for future phases)
+//              plant = 'edible' | 'medicinal' | 'unknown'; leaves = item left behind
+//              when used; container = can be filled at water)
 TLT.Items = (function () {
   const CATEGORIES = {
     food:     { name: 'Food',     color: 0x6ec96a },
@@ -43,9 +44,9 @@ TLT.Items = (function () {
       props: { hunger: 35 } }),
 
     def({ id: 'water_bottle', name: 'Water Bottle', category: 'drink',
-      desc: 'A plastic bottle of clean drinking water.',
+      desc: 'A plastic bottle of clean drinking water. Leaves an empty bottle behind.',
       weight: 0.6, maxStack: 10, consumable: true, usable: true, use: 'drink_water',
-      props: { thirst: 40 } }),
+      props: { thirst: 40, leaves: 'empty_bottle' } }),
 
     def({ id: 'bandage', name: 'Bandage', category: 'medical',
       desc: 'A roll of clean cloth for dressing wounds.',
@@ -70,11 +71,46 @@ TLT.Items = (function () {
     def({ id: 'wild_berries', name: 'Wild Berries', category: 'food',
       desc: 'Red berries picked from a bush. Sweet, but not very filling.',
       weight: 0.05, maxStack: 30, consumable: true, usable: true, use: 'eat',
-      props: { hunger: 8 } }),
+      props: { hunger: 8, plant: 'edible' } }),
 
     def({ id: 'firewood', name: 'Firewood', category: 'material',
       desc: 'Dry chopped logs. Good for a future fire.',
-      weight: 1.2, maxStack: 10 })
+      weight: 1.2, maxStack: 10 }),
+
+    // ----- Phase 7 -----
+
+    def({ id: 'empty_bottle', name: 'Empty Bottle', category: 'tool',
+      desc: 'An empty plastic bottle. Fill it at a river or lake.',
+      weight: 0.1, maxStack: 10,
+      props: { container: true } }),
+
+    def({ id: 'wild_fruit', name: 'Wild Fruit', category: 'food',
+      desc: 'Ripe orange fruit from a shrub. Sweet and juicy.',
+      weight: 0.15, maxStack: 20, consumable: true, usable: true, use: 'eat',
+      props: { hunger: 15, plant: 'edible' } }),
+
+    def({ id: 'medicinal_herb', name: 'Medicinal Herb', category: 'medical',
+      desc: 'Leafy herbs with a sharp smell. Not for eating. Useful for medicine later.',
+      weight: 0.03, maxStack: 30, usable: true, use: null,
+      useNote: 'Medicinal Herb: preparing medicine is not available yet.',
+      props: { heal: 6, plant: 'medicinal' } }),
+
+    def({ id: 'wild_plant', name: 'Wild Plant', category: 'material',
+      desc: 'Common green plants. You cannot tell if any are safe to eat, so do not.',
+      weight: 0.04, maxStack: 30,
+      props: { plant: 'unknown' } }),
+
+    def({ id: 'branch', name: 'Branch', category: 'material',
+      desc: 'A heavy branch. Good for building later.',
+      weight: 0.8, maxStack: 8 }),
+
+    def({ id: 'stick', name: 'Stick', category: 'material',
+      desc: 'A thin dry stick. Good for kindling.',
+      weight: 0.1, maxStack: 30 }),
+
+    def({ id: 'stone', name: 'Stone', category: 'material',
+      desc: 'A hand-sized stone. Heavy, but useful.',
+      weight: 0.5, maxStack: 10 })
   ];
 
   const map = {};
@@ -95,8 +131,16 @@ TLT.Items = (function () {
     describe: function (d) {
       const out = [];
       const p = d.props || {};
+      if (p.plant === 'edible') out.push('Edible plant food');
+      else if (p.plant === 'medicinal') out.push('Medicinal plant (not edible)');
+      else if (p.plant === 'unknown') out.push('Unidentified plant (not edible)');
       if (p.hunger) out.push('Reduces hunger by ' + p.hunger);
       if (p.thirst) out.push('Reduces thirst by ' + p.thirst);
+      if (p.leaves) {
+        const lf = map[p.leaves];
+        out.push('Leaves a ' + (lf ? lf.name : 'container') + ' when used');
+      }
+      if (p.container) out.push('Container: fill it at a river or lake');
       if (p.heal) out.push('Healing: ' + p.heal + ' (not active yet)');
       if (p.damage) out.push('Damage: ' + p.damage + ' (not active yet)');
       if (p.capacityBonus) out.push('Pack bonus: +' + p.capacityBonus + ' kg (not active yet)');
