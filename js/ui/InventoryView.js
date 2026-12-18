@@ -1,7 +1,7 @@
 window.TLT = window.TLT || {};
 
 // Inventory screen drawn inside the UIScene. It only displays the data it is
-// given and sends commands ('inv-use', 'inv-drop') to the GameScene.
+// given and sends commands ('inv-use', 'inv-drop', 'inv-equip', 'inv-unequip') to the GameScene.
 TLT.InventoryView = class InventoryView {
   constructor(scene) {
     this.scene = scene;
@@ -10,6 +10,7 @@ TLT.InventoryView = class InventoryView {
     this.data = null;
     this.sel = null;
     this.page = 0;
+    this.perPage = 5;
     this.dropMode = false;
     this.dropQty = 1;
     this.inspecting = false;
@@ -65,6 +66,16 @@ TLT.InventoryView = class InventoryView {
     const g = s.add.container(0, 0).setDepth(70);
     this.group = g;
     const r2 = function (n) { return String(Math.round(n * 100) / 100); };
+    const slotName = function (id) {
+      const sl = TLT.CraftConfig.SLOTS.find(function (x) { return x.id === id; });
+      return sl ? sl.name : id;
+    };
+    const slotOf = function (iid) {
+      const e = (data && data.equipment) || {};
+      const keys = Object.keys(e);
+      for (let i = 0; i < keys.length; i++) if (e[keys[i]] === iid) return keys[i];
+      return null;
+    };
 
     // ----- small helpers -----
     const box = (x, y, w, h, fill, stroke) => {
@@ -146,26 +157,61 @@ TLT.InventoryView = class InventoryView {
     if (fw > 0) box(bx + 10, wy + 2, fw, 16, wcol);
     const free = Math.max(0, Math.round((data.capacity - data.weight) * 100) / 100);
     const wt = 'WEIGHT ' + r2(data.weight) + ' / ' + r2(data.capacity) + ' kg   ' +
-      (free <= 0.001 ? 'FULL' : 'FREE ' + r2(free) + ' kg');
+      (free <= 0.001 ? 'FULL' : 'FREE ' + r2(free) + ' kg') +
+      (data.bonus > 0 ? '  (+' + r2(data.bonus) + ' pack)' : '');
     fit(txt(bx + bw / 2, wy + 10, wt, 12, '#ffffff', true, 0.5, 0.5), bw - 24);
 
-    // ----- list (left) and details (right) -----
-    const cy0 = wy + 26;
+    // ----- layout -----
+    const ey = wy + 24;
+    const eh = 20;
+    const cy0 = ey + eh + 6;
     const ch = by + bh - 6 - cy0;
     const lx = bx + 8;
     const lw = Math.floor((bw - 24) * 0.52);
     const rx = lx + lw + 8;
     const dw = bx + bw - 8 - rx;
 
-    box(lx, cy0, lw, ch, 0x1d2236, 0x4a5a85);
-
     const items = data.items;
     const rowH = 38;
     const pitch = 40;
     const perPage = Math.max(1, Math.floor((ch - 34) / pitch));
+    this.perPage = perPage;
     const pages = Math.max(1, Math.ceil(items.length / perPage));
     if (this.page >= pages) this.page = pages - 1;
     if (this.page < 0) this.page = 0;
+
+    // ----- equipment row -----
+    const slots = TLT.CraftConfig.SLOTS;
+    const egap = 4;
+    const ecw = (bw - 16 - egap * (slots.length - 1)) / slots.length;
+    slots.forEach((sl, i) => {
+      const iid = (data.equipment || {})[sl.id];
+      const eit = iid ? items.find((x) => x.iid === iid) : null;
+      const edef = eit ? TLT.Items.get(eit.defId) : null;
+      const ex = bx + 8 + i * (ecw + egap);
+      const cell = s.add.rectangle(ex + ecw / 2, ey + eh / 2, ecw, eh, eit ? 0x3a486b : 0x232a42)
+        .setStrokeStyle(2, eit ? 0xffe9a0 : 0x4a5a85).setInteractive();
+      let pr = false;
+      cell.on('pointerdown', () => { pr = true; });
+      cell.on('pointerout', () => { pr = false; });
+      cell.on('pointerup', () => {
+        if (!pr || !eit) return;
+        pr = false;
+        s.time.delayedCall(0, () => {
+          this.sel = eit.iid;
+          this.dropMode = false;
+          this.inspecting = false;
+          const idx = items.findIndex((x) => x.iid === eit.iid);
+          if (idx > -1) this.page = Math.floor(idx / this.perPage);
+          this.render();
+        });
+      });
+      g.add(cell);
+      fit(txt(ex + 6, ey + eh / 2, sl.short + ': ' + (edef ? edef.name : '-'), 10, eit ? '#ffffff' : '#8a93ad', true, 0, 0.5), ecw - 10);
+    });
+
+    // ----- item list -----
+    box(lx, cy0, lw, ch, 0x1d2236, 0x4a5a85);
 
     if (items.length === 0) {
       txt(lx + lw / 2, cy0 + ch / 2 - 10, 'Your pack is empty.', 13, '#8a93ad', true, 0.5, 0.5);
@@ -176,6 +222,7 @@ TLT.InventoryView = class InventoryView {
       if (!def) return;
       const ry = cy0 + 4 + i * pitch;
       const selected = it.iid === this.sel;
+      const eq = slotOf(it.iid);
 
       const row = s.add.rectangle(lx + lw / 2, ry + rowH / 2, lw - 8, rowH, selected ? 0x3a486b : 0x2a3150)
         .setStrokeStyle(2, selected ? 0xffe9a0 : 0x4a5a85)
@@ -197,10 +244,17 @@ TLT.InventoryView = class InventoryView {
       g.add(row);
 
       g.add(s.add.image(lx + 26, ry + rowH / 2, TLT.ItemIcons.ensure(s, it.defId)).setScale(2));
-      fit(txt(lx + 48, ry + 6, def.name, 12, '#ffffff', true), lw - 48 - 46);
-      let sub = r2(def.weight) + ' kg ea = ' + r2(def.weight * it.qty) + ' kg';
-      if (it.condition !== null && it.condition !== undefined) sub += '  C' + it.condition + '%';
-      fit(txt(lx + 48, ry + 22, sub, 10, '#8a93ad'), lw - 48 - 46);
+      fit(txt(lx + 48, ry + 6, (eq ? '[E] ' : '') + def.name, 12, eq ? '#ffe9a0' : '#ffffff', true), lw - 48 - 46);
+
+      const dv = def.props.maxDurability ? TLT.Dur.value(it, def) : null;
+      let sub;
+      if (dv !== null) {
+        sub = r2(def.weight) + ' kg  ' + (dv <= 0 ? 'BROKEN' : 'DUR ' + dv + '/' + def.props.maxDurability);
+      } else {
+        sub = r2(def.weight) + ' kg ea = ' + r2(def.weight * it.qty) + ' kg';
+        if (it.condition !== null && it.condition !== undefined) sub += '  C' + it.condition + '%';
+      }
+      fit(txt(lx + 48, ry + 22, sub, 10, dv !== null && dv <= 0 ? '#ff7a70' : '#8a93ad'), lw - 48 - 46);
       txt(lx + lw - 12, ry + rowH / 2, 'x' + it.qty, 14, '#ffe9a0', true, 1, 0.5);
     });
 
@@ -221,23 +275,34 @@ TLT.InventoryView = class InventoryView {
       return;
     }
 
+    const eqSlot = slotOf(it.iid);
     g.add(s.add.image(rx + 34, cy0 + 36, TLT.ItemIcons.ensure(s, it.defId)).setScale(3));
     fit(txt(rx + 66, cy0 + 12, def.name, 14, '#ffe9a0', true), dw - 74);
     fit(txt(rx + 66, cy0 + 32, TLT.Items.categoryName(def.category).toUpperCase(), 10, '#8a93ad', true), dw - 74);
-    let ty = cy0 + 64;
-    const d = txt(rx + 8, ty, def.desc, 11, '#cfe0ff', false, 0, 0, dw - 16);
-    ty += d.height + 6;
-    txt(rx + 8, ty, 'Quantity: ' + it.qty, 11, '#ffffff', true);
-    ty += 15;
-    txt(rx + 8, ty, 'Weight: ' + r2(def.weight) + ' kg ea, ' + r2(def.weight * it.qty) + ' kg total', 11, '#ffffff', true, 0, 0, dw - 16);
-    ty += 15;
 
+    let ty = cy0 + 64;
     if (this.inspecting) {
       const lines = TLT.Items.describe(def);
       if (it.condition !== null && it.condition !== undefined) lines.unshift('Condition: ' + it.condition + '%');
-      if (it.durability !== null && it.durability !== undefined) lines.unshift('Durability: ' + it.durability + '%');
-      txt(rx + 8, ty, lines.join('\n'), 10, '#9fe0a0', false, 0, 0, dw - 16);
+      const t = txt(rx + 8, ty, lines.join('\n'), 10, '#9fe0a0', false, 0, 0, dw - 16);
+      ty += t.height + 6;
+    } else {
+      const d = txt(rx + 8, ty, def.desc, 10, '#cfe0ff', false, 0, 0, dw - 16);
+      ty += d.height + 6;
     }
+    txt(rx + 8, ty, 'Quantity: ' + it.qty, 11, '#ffffff', true);
+    ty += 15;
+    fit(txt(rx + 8, ty, 'Weight: ' + r2(def.weight) + ' kg ea, ' + r2(def.weight * it.qty) + ' kg total', 11, '#ffffff', true), dw - 16);
+    ty += 15;
+
+    const dv = def.props.maxDurability ? TLT.Dur.value(it, def) : null;
+    if (dv !== null) {
+      const m = def.props.maxDurability;
+      txt(rx + 8, ty, dv <= 0 ? 'Durability: BROKEN (0/' + m + ')' : 'Durability: ' + dv + '/' + m, 11,
+        dv <= 0 ? '#ff7a70' : (dv <= m * 0.25 ? '#ffd060' : '#9fe0a0'), true);
+      ty += 15;
+    }
+    if (eqSlot) txt(rx + 8, ty, 'Equipped: ' + slotName(eqSlot), 11, '#ffe9a0', true);
 
     // ----- action buttons (only valid ones) -----
     const brY = cy0 + ch - 8 - 18;
@@ -272,8 +337,12 @@ TLT.InventoryView = class InventoryView {
 
     const acts = [];
     if (def.usable) acts.push(['USE', 0x3f8a4a, () => this.cmd('inv-use', it.iid)]);
+    if (def.props.equip && def.props.equip.length) {
+      if (eqSlot) acts.push(['UNEQUIP', 0x4a6a9a, () => this.cmd('inv-unequip', eqSlot)]);
+      else acts.push(['EQUIP', 0x4a6a9a, () => this.cmd('inv-equip', it.iid)]);
+    }
     acts.push(['INSPECT', 0x56688f, () => { this.inspecting = !this.inspecting; this.render(); }]);
-    if (def.droppable) {
+    if (def.droppable && !eqSlot) {
       acts.push(['DROP', 0x8f3a3a, () => {
         if (it.qty <= 1) {
           this.cmd('inv-drop', it.iid, 1);
