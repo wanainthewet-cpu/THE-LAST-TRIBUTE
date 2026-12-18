@@ -18,7 +18,8 @@ TLT.ActionQueue = class ActionQueue {
     this.selfActivity = null; // activity name while a self-action runs
 
     // Context passed to action definitions. GameScene fills in the rest
-    // (sim, inventory, carryReason, giveItem, pickupItem, inventoryChanged).
+    // (sim, inventory, capacity, skill, env, carryReason, giveItem,
+    //  pickupItem, inventoryChanged).
     this.ctx = {
       scene: scene,
       player: player,
@@ -139,7 +140,7 @@ TLT.ActionQueue = class ActionQueue {
     if (same > 0 && !def.repeatable) {
       return { ok: false, reason: def.label + ' is already queued.' };
     }
-    if (def.stock && same >= (self ? def.stock(this.ctx, data) : def.stock(obj))) {
+    if (def.stock && same >= (self ? def.stock(this.ctx, data) : def.stock(obj, this.ctx))) {
       return { ok: false, reason: 'Not enough left for another ' + def.label + '.' };
     }
     if (def.conflicts) {
@@ -255,11 +256,14 @@ TLT.ActionQueue = class ActionQueue {
     }
     this.player.setWorking(!def.still);
 
+    // Game minutes the action takes. durationFor lets an action depend on
+    // skill, weather and time of day (used by gathering).
+    let mins = def.durationMin || 0;
+    if (def.durationFor) mins = def.durationFor(obj, this.ctx) || mins;
+
     this.phase = 'act';
     this.timer = 0;
-    this.duration = def.durationMin
-      ? def.durationMin / TLT.SimConfig.MINUTES_PER_SECOND
-      : def.duration;
+    this.duration = mins ? mins / TLT.SimConfig.MINUTES_PER_SECOND : def.duration;
     this.createFx(def.verb + '...');
     this.updateFx(0);
     this.emitChange();
