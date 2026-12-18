@@ -45,8 +45,15 @@ TLT.SelfActions = (function () {
         const def = TLT.Items.get(it.defId);
         if (ctx.inventory.remove(it.iid, 1) < 1) return { message: o.none, popup: o.nonePopup };
         ctx.sim.relieve(o.need, def.props[o.prop]);
+
+        // A used container leaves its empty version behind (one in, one out)
+        let extra = '';
+        if (def.props.leaves && TLT.Items.has(def.props.leaves)) {
+          ctx.inventory.add(def.props.leaves, 1, Infinity);
+          extra = ' You keep the empty ' + TLT.Items.get(def.props.leaves).name.toLowerCase() + '.';
+        }
         if (ctx.inventoryChanged) ctx.inventoryChanged();
-        return { message: o.done.replace('{i}', def.name), popup: o.popup };
+        return { message: o.done.replace('{i}', def.name) + extra, popup: o.popup };
       }
     };
   }
