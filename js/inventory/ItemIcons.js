@@ -64,6 +64,55 @@ TLT.ItemIcons = (function () {
       px(0xc9955a, 3, 5, 2, 4);
       px(0x5a3b22, 2, 12, 12, 1);
     },
+    empty_bottle: function (px) {
+      px(0x2f6fb5, 6, 1, 4, 2);
+      px(0xdfeffa, 6, 3, 4, 2);
+      px(0xc8dce8, 4, 5, 8, 9);
+      px(0xeef6fc, 5, 6, 1, 6);
+      px(0x8aa0b0, 4, 14, 8, 1);
+    },
+    wild_fruit: function (px) {
+      px(0x3f8a36, 7, 1, 3, 3);
+      px(0x8a5e38, 8, 3, 1, 2);
+      px(0xf0a030, 4, 5, 8, 8);
+      px(0xf8c860, 5, 6, 2, 2);
+      px(0xd08020, 4, 11, 8, 2);
+    },
+    medicinal_herb: function (px) {
+      px(0x3f8a36, 7, 6, 2, 8);
+      px(0x5fae48, 4, 4, 4, 3);
+      px(0x5fae48, 9, 3, 4, 3);
+      px(0x5fae48, 5, 8, 3, 3);
+      px(0x5fae48, 9, 8, 3, 3);
+      px(0xa070d0, 7, 2, 2, 2);
+    },
+    wild_plant: function (px) {
+      px(0x6a8a3a, 7, 5, 2, 9);
+      px(0x8aaa4a, 4, 6, 3, 3);
+      px(0x8aaa4a, 9, 4, 3, 3);
+      px(0x8aaa4a, 5, 10, 3, 2);
+      px(0x8aaa4a, 9, 9, 3, 2);
+    },
+    branch: function (px) {
+      px(0x7a5230, 2, 10, 12, 3);
+      px(0x5a3b22, 2, 12, 12, 1);
+      px(0x8a5e38, 4, 6, 9, 3);
+      px(0xc9955a, 2, 10, 2, 3);
+      px(0xc9955a, 4, 6, 2, 3);
+      px(0x7a5230, 10, 3, 2, 3);
+    },
+    stick: function (px) {
+      px(0x8a6a3a, 2, 11, 12, 1);
+      px(0x7a5230, 3, 8, 11, 1);
+      px(0x9a7a4a, 4, 5, 9, 1);
+      px(0x7a5230, 6, 2, 7, 1);
+    },
+    stone: function (px) {
+      px(0x4e4e58, 3, 10, 10, 3);
+      px(0x6e6e78, 4, 5, 8, 6);
+      px(0x8f8f9a, 5, 6, 3, 2);
+      px(0x4e4e58, 10, 8, 3, 4);
+    },
     unknown: function (px) {
       px(0x888899, 4, 4, 8, 8);
       px(0xffffff, 7, 6, 2, 4);
