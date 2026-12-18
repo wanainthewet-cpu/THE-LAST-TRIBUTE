@@ -22,6 +22,9 @@ TLT.UIScene = class UIScene extends Phaser.Scene {
     this.invOpen = false;
     this.invData = null;
     this.invView = new TLT.InventoryView(this);
+    this.craftOpen = false;
+    this.craftData = null;
+    this.craftView = new TLT.CraftingView(this);
     this.queueRows = [];
     this.panelRect = null;
     this.resRect = null;
@@ -47,6 +50,9 @@ TLT.UIScene = class UIScene extends Phaser.Scene {
     ev.on('tlt-sim-snapshot', this.onSnapshot, this);
     ev.on('tlt-inv-data', this.onInvData, this);
     ev.on('tlt-inv-close', this.onInvForceClose, this);
+    ev.on('tlt-craft-data', this.onCraftData, this);
+    ev.on('tlt-craft-open', this.onCraftOpen, this);
+    ev.on('tlt-craft-close', this.onCraftClose, this);
 
     this.events.once('shutdown', () => {
       this.scale.off('resize', this.build, this);
@@ -59,7 +65,11 @@ TLT.UIScene = class UIScene extends Phaser.Scene {
       ev.off('tlt-sim-snapshot', this.onSnapshot, this);
       ev.off('tlt-inv-data', this.onInvData, this);
       ev.off('tlt-inv-close', this.onInvForceClose, this);
+      ev.off('tlt-craft-data', this.onCraftData, this);
+      ev.off('tlt-craft-open', this.onCraftOpen, this);
+      ev.off('tlt-craft-close', this.onCraftClose, this);
       this.invView.destroy();
+      this.craftView.destroy();
     });
   }
 
@@ -93,12 +103,27 @@ TLT.UIScene = class UIScene extends Phaser.Scene {
     this.time.delayedCall(0, () => this.closeInventory(true));
   }
 
+  onCraftData(d) {
+    this.craftData = d;
+    if (this.craftOpen) this.craftView.update(d);
+  }
+
+  // The workbench action asks to open the crafting screen
+  onCraftOpen() {
+    this.time.delayedCall(0, () => this.openCrafting());
+  }
+
+  // GameScene queued a craft: close the screen and let time run again
+  onCraftClose() {
+    this.time.delayedCall(0, () => this.closeCrafting(true));
+  }
+
   // Called by GameScene: what is under this screen point?
   // Returns 'menu', 'ui' or null.
   hitTest(x, y) {
     const inside = (r) => r && x >= r.x - 2 && x <= r.x + r.w + 2 &&
                                y >= r.y - 2 && y <= r.y + r.h + 2;
-    if (this.overlayOpen || this.invOpen) return 'menu';
+    if (this.overlayOpen || this.invOpen || this.craftOpen) return 'menu';
     if (inside(this.menuRect)) return 'menu';
     if (inside(this.panelRect) || inside(this.queueRect) || inside(this.resRect) ||
         inside(this.envRect) || inside(this.menuBtnRect)) return 'ui';
@@ -115,6 +140,7 @@ TLT.UIScene = class UIScene extends Phaser.Scene {
 
     if (this.overlayOpen) this.closeOverlay(true);
     if (this.invOpen) this.closeInventory(true);
+    if (this.craftOpen) this.closeCrafting(true);
     if (this.ui) this.ui.destroy(true);
     if (this.queueGroup) { this.queueGroup.destroy(true); this.queueGroup = null; }
     if (this.menuGroup) { this.menuGroup.destroy(true); this.menuGroup = null; }
@@ -340,10 +366,11 @@ TLT.UIScene = class UIScene extends Phaser.Scene {
       U.actBtns[a[0]] = b;
     });
 
-    // Top center: simulation menu and pack buttons
-    this.simButton(ui, W / 2 - 44, 8 + 14, 80, 28, 'MENU', 13, () => this.openOverlay());
-    this.simButton(ui, W / 2 + 44, 8 + 14, 80, 28, 'PACK', 13, () => this.openInventory());
-    this.menuBtnRect = { x: W / 2 - 84, y: 8, w: 168, h: 28 };
+    // Top center: menu, pack and craft buttons
+    this.simButton(ui, W / 2 - 74, 22, 70, 28, 'MENU', 13, () => this.openOverlay());
+    this.simButton(ui, W / 2, 22, 70, 28, 'PACK', 13, () => this.openInventory());
+    this.simButton(ui, W / 2 + 74, 22, 70, 28, 'CRAFT', 13, () => this.openCrafting());
+    this.menuBtnRect = { x: W / 2 - 110, y: 8, w: 220, h: 28 };
   }
 
   applySnapshot(s) {
@@ -473,7 +500,7 @@ TLT.UIScene = class UIScene extends Phaser.Scene {
   // ---------- inventory ----------
 
   openInventory() {
-    if (this.invOpen || this.overlayOpen || !this.simMode) return;
+    if (this.invOpen || this.overlayOpen || this.craftOpen || !this.simMode) return;
     this.invOpen = true;
     this.game.events.emit('tlt-sim-cmd', 'menu-open');
     this.invView.open(this.invData);
@@ -487,10 +514,27 @@ TLT.UIScene = class UIScene extends Phaser.Scene {
     if (resume) this.game.events.emit('tlt-sim-cmd', 'menu-close');
   }
 
+  // ---------- crafting ----------
+
+  openCrafting() {
+    if (this.craftOpen || this.invOpen || this.overlayOpen || !this.simMode) return;
+    this.craftOpen = true;
+    this.game.events.emit('tlt-sim-cmd', 'menu-open');
+    this.craftView.open(this.craftData);
+    this.game.events.emit('tlt-sim-cmd', 'craft-refresh');
+  }
+
+  closeCrafting(resume) {
+    if (!this.craftOpen) return;
+    this.craftOpen = false;
+    this.craftView.close();
+    if (resume) this.game.events.emit('tlt-sim-cmd', 'menu-close');
+  }
+
   // ---------- simulation menu overlay (tabbed) ----------
 
   openOverlay() {
-    if (this.overlayOpen || this.invOpen || !this.simMode) return;
+    if (this.overlayOpen || this.invOpen || this.craftOpen || !this.simMode) return;
     this.overlayOpen = true;
     this.game.events.emit('tlt-sim-cmd', 'menu-open');
     this.buildOverlay();
@@ -509,7 +553,7 @@ TLT.UIScene = class UIScene extends Phaser.Scene {
 
     // [label, command, arg, arg2]. Tabs marked (dev) are development test tools.
     const fxLabel = 'FX: ' + TLT.EnvConfig.FX.quality.toUpperCase();
-    const tabs = ['GAME', 'ITEMS (dev)', 'WORLD (dev)', 'NODES (dev)'];
+    const tabs = ['GAME', 'ITEMS dev', 'WORLD dev', 'NODES dev', 'CRAFT dev'];
     const lists = [
       [
         ['SAVE NOW', 'save'], ['STARVE (test)', 'starve'], ['PARCH (test)', 'parch'],
@@ -532,6 +576,13 @@ TLT.UIScene = class UIScene extends Phaser.Scene {
         ['REGEN +3H', 'dev-nodes', 'regen', 180], ['REGEN +12H', 'dev-nodes', 'regen', 720],
         ['+2 EMPTY BOTTLE', 'dev-add', 'empty_bottle', 2], ['+5 EMPTY BOTTLE', 'dev-add', 'empty_bottle', 5],
         ['SKILL +40', 'dev-skill', 40], ['SKILL NORMAL', 'dev-skill', 0]
+      ],
+      [
+        ['+CRAFT KIT', 'dev-craftkit'], ['+2 ROPE', 'dev-add', 'rope', 2],
+        ['+STONE KNIFE', 'dev-add', 'stone_knife', 1], ['+BACKPACK', 'dev-add', 'small_backpack', 1],
+        ['DAMAGE TOOLS', 'dev-wear', 'damage'], ['BREAK TOOLS', 'dev-wear', 'break'],
+        ['RESTORE TOOLS', 'dev-wear', 'restore'], ['UNLOCK RECIPES', 'dev-recipes', 'unlock'],
+        ['RESET RECIPES', 'dev-recipes', 'reset'], ['SKILL +40', 'dev-skill', 40], ['SKILL NORMAL', 'dev-skill', 0]
       ]
     ];
     const items = lists[this.overlayTab];
@@ -553,7 +604,7 @@ TLT.UIScene = class UIScene extends Phaser.Scene {
     }).setOrigin(0.5));
 
     // Tabs
-    const tgap = 6;
+    const tgap = 4;
     const tw = (bw - 16 - tgap * (tabs.length - 1)) / tabs.length;
     tabs.forEach((label, i) => {
       const tb = this.simButton(g, bx + 8 + i * (tw + tgap) + tw / 2, by + titleH + 2 + tabH / 2, tw, tabH - 2, label, 11, () => {
@@ -813,8 +864,8 @@ TLT.UIScene = class UIScene extends Phaser.Scene {
       this.toast = null;
     }
 
-    // While the inventory is open, show messages along the bottom edge
-    const y = this.invOpen ? H - 4 : top - 12;
+    // While the inventory or crafting screen is open, show messages along the bottom edge
+    const y = (this.invOpen || this.craftOpen) ? H - 4 : top - 12;
     const t = this.add.text(W / 2, y, String(msg), {
       fontFamily: '"Courier New", monospace',
       fontSize: '14px',
