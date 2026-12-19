@@ -247,14 +247,21 @@ TLT.InventoryView = class InventoryView {
       fit(txt(lx + 48, ry + 6, (eq ? '[E] ' : '') + def.name, 12, eq ? '#ffe9a0' : '#ffffff', true), lw - 48 - 46);
 
       const dv = def.props.maxDurability ? TLT.Dur.value(it, def) : null;
+      const per = def.props.perish;
       let sub;
+      let subColor = '#8a93ad';
       if (dv !== null) {
         sub = r2(def.weight) + ' kg  ' + (dv <= 0 ? 'BROKEN' : 'DUR ' + dv + '/' + def.props.maxDurability);
+        if (dv <= 0) subColor = '#ff7a70';
+      } else if (per) {
+        const fv = TLT.Fresh.value(it.condition);
+        sub = r2(def.weight) + ' kg ea  ' + TLT.Fresh.label(fv).toUpperCase() + ' ' + Math.round(fv) + '%';
+        subColor = TLT.Fresh.color(fv);
       } else {
         sub = r2(def.weight) + ' kg ea = ' + r2(def.weight * it.qty) + ' kg';
         if (it.condition !== null && it.condition !== undefined) sub += '  C' + it.condition + '%';
       }
-      fit(txt(lx + 48, ry + 22, sub, 10, dv !== null && dv <= 0 ? '#ff7a70' : '#8a93ad'), lw - 48 - 46);
+      fit(txt(lx + 48, ry + 22, sub, 10, subColor), lw - 48 - 46);
       txt(lx + lw - 12, ry + rowH / 2, 'x' + it.qty, 14, '#ffe9a0', true, 1, 0.5);
     });
 
@@ -276,6 +283,8 @@ TLT.InventoryView = class InventoryView {
     }
 
     const eqSlot = slotOf(it.iid);
+    const perish = !!def.props.perish;
+    const fresh = TLT.Fresh.value(it.condition);
     g.add(s.add.image(rx + 34, cy0 + 36, TLT.ItemIcons.ensure(s, it.defId)).setScale(3));
     fit(txt(rx + 66, cy0 + 12, def.name, 14, '#ffe9a0', true), dw - 74);
     fit(txt(rx + 66, cy0 + 32, TLT.Items.categoryName(def.category).toUpperCase(), 10, '#8a93ad', true), dw - 74);
@@ -283,7 +292,8 @@ TLT.InventoryView = class InventoryView {
     let ty = cy0 + 64;
     if (this.inspecting) {
       const lines = TLT.Items.describe(def);
-      if (it.condition !== null && it.condition !== undefined) lines.unshift('Condition: ' + it.condition + '%');
+      if (!perish && it.condition !== null && it.condition !== undefined) lines.unshift('Condition: ' + it.condition + '%');
+      if (perish) lines.unshift('Freshness: ' + TLT.Fresh.label(fresh) + ' ' + Math.round(fresh) + '%');
       const t = txt(rx + 8, ty, lines.join('\n'), 10, '#9fe0a0', false, 0, 0, dw - 16);
       ty += t.height + 6;
     } else {
@@ -294,6 +304,11 @@ TLT.InventoryView = class InventoryView {
     ty += 15;
     fit(txt(rx + 8, ty, 'Weight: ' + r2(def.weight) + ' kg ea, ' + r2(def.weight * it.qty) + ' kg total', 11, '#ffffff', true), dw - 16);
     ty += 15;
+
+    if (perish) {
+      txt(rx + 8, ty, 'Freshness: ' + TLT.Fresh.label(fresh) + ' ' + Math.round(fresh) + '%', 11, TLT.Fresh.color(fresh), true);
+      ty += 15;
+    }
 
     const dv = def.props.maxDurability ? TLT.Dur.value(it, def) : null;
     if (dv !== null) {
