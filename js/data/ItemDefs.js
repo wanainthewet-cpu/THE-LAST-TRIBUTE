@@ -5,7 +5,10 @@ window.TLT = window.TLT || {};
 //   useNote  : message shown when Use has no effect yet
 //   props    : numbers for gameplay systems (hunger/thirst are used now;
 //              plant, leaves, container; maxDurability = wears with use;
-//              equip = slots it can be worn in; capacityBonus = extra kg when equipped)
+//              equip = slots it can be worn in; capacityBonus = extra kg when equipped;
+//              weapon = { range, acc, wear, time } hunting stats; cutter = skins and butchers;
+//              perish = { perHour } freshness lost per game hour (item condition = freshness),
+//              spoilsInto = item it turns into at 0; cook = reserved for a cooking phase)
 TLT.Items = (function () {
   const CATEGORIES = {
     food:     { name: 'Food',     color: 0x6ec96a },
@@ -59,7 +62,8 @@ TLT.Items = (function () {
     def({ id: 'kitchen_knife', name: 'Kitchen Knife', category: 'weapon',
       desc: 'A sharp knife. Handy for cutting, and for worse.',
       weight: 0.3, maxStack: 1,
-      props: { damage: 4, maxDurability: 100, equip: ['main_hand', 'off_hand'] } }),
+      props: { damage: 4, maxDurability: 100, equip: ['main_hand', 'off_hand'], cutter: true,
+        weapon: { range: 1.1, acc: 0.8, wear: 1, time: 1.5 } } }),
 
     def({ id: 'rope', name: 'Rope', category: 'material',
       desc: 'A sturdy length of rope. Useful for snares and shelter.',
@@ -115,19 +119,76 @@ TLT.Items = (function () {
     // ----- Phase 8 -----
 
     def({ id: 'stone_knife', name: 'Stone Knife', category: 'tool',
-      desc: 'A sharp stone flake bound to a stick. Cuts and shapes wood, and wears out with use.',
+      desc: 'A sharp stone flake bound to a stick. Cuts and shapes wood, skins animals, and wears out with use.',
       weight: 0.25, maxStack: 1,
-      props: { maxDurability: 40, equip: ['main_hand', 'off_hand'] } }),
+      props: { damage: 3, maxDurability: 40, equip: ['main_hand', 'off_hand'], cutter: true,
+        weapon: { range: 1.0, acc: 0.75, wear: 2, time: 1.5 } } }),
 
     def({ id: 'stone_axe', name: 'Stone Axe', category: 'tool',
-      desc: 'A heavy stone head lashed to a branch. Splits wood, and wears out with use.',
+      desc: 'A heavy stone head lashed to a branch. Splits wood, butchers animals, and wears out with use.',
       weight: 1.2, maxStack: 1,
-      props: { maxDurability: 60, equip: ['main_hand'] } }),
+      props: { damage: 6, maxDurability: 60, equip: ['main_hand'], cutter: true,
+        weapon: { range: 1.3, acc: 0.65, wear: 2, time: 3 } } }),
 
     def({ id: 'wooden_spear', name: 'Wooden Spear', category: 'weapon',
-      desc: 'A sharpened branch with a stone tip. Weapons are not active yet.',
+      desc: 'A sharpened branch with a stone tip. Long reach, good for hunting.',
       weight: 1.0, maxStack: 1,
-      props: { damage: 5, maxDurability: 30, equip: ['main_hand'] } })
+      props: { damage: 5, maxDurability: 30, equip: ['main_hand'],
+        weapon: { range: 2.3, acc: 0.75, wear: 3, time: 2.5 } } }),
+
+    // ----- Phase 10: hunting -----
+
+    def({ id: 'raw_venison', name: 'Raw Venison', category: 'food',
+      desc: 'Fresh deer meat. It spoils quickly, so eat or cook it soon.',
+      weight: 0.5, maxStack: 10, consumable: true, usable: true, use: 'eat',
+      props: { hunger: 22, raw: true, perish: { perHour: 2.5 }, spoilsInto: 'spoiled_meat',
+        cook: { result: 'cooked_venison', hunger: 45 } } }),
+
+    def({ id: 'raw_rabbit_meat', name: 'Raw Rabbit Meat', category: 'food',
+      desc: 'Small, lean rabbit meat. It spoils quickly.',
+      weight: 0.25, maxStack: 10, consumable: true, usable: true, use: 'eat',
+      props: { hunger: 12, raw: true, perish: { perHour: 3.5 }, spoilsInto: 'spoiled_meat',
+        cook: { result: 'cooked_rabbit', hunger: 28 } } }),
+
+    def({ id: 'raw_wolf_meat', name: 'Raw Wolf Meat', category: 'food',
+      desc: 'Tough, gamey wolf meat. It spoils quickly.',
+      weight: 0.5, maxStack: 10, consumable: true, usable: true, use: 'eat',
+      props: { hunger: 14, raw: true, perish: { perHour: 3.0 }, spoilsInto: 'spoiled_meat',
+        cook: { result: 'cooked_wolf', hunger: 34 } } }),
+
+    def({ id: 'raw_bird_meat', name: 'Raw Bird Meat', category: 'food',
+      desc: 'A scrap of bird meat. It spoils very quickly.',
+      weight: 0.15, maxStack: 10, consumable: true, usable: true, use: 'eat',
+      props: { hunger: 8, raw: true, perish: { perHour: 4.0 }, spoilsInto: 'spoiled_meat',
+        cook: { result: 'cooked_bird', hunger: 18 } } }),
+
+    def({ id: 'spoiled_meat', name: 'Spoiled Meat', category: 'material',
+      desc: 'Rotten meat. It stinks, crawls with flies and cannot be eaten.',
+      weight: 0.4, maxStack: 20 }),
+
+    def({ id: 'animal_hide', name: 'Animal Hide', category: 'material',
+      desc: 'A large deer skin. Useful for clothing later.',
+      weight: 0.9, maxStack: 6 }),
+
+    def({ id: 'small_hide', name: 'Small Hide', category: 'material',
+      desc: 'A small rabbit pelt.',
+      weight: 0.2, maxStack: 10 }),
+
+    def({ id: 'wolf_hide', name: 'Wolf Hide', category: 'material',
+      desc: 'A thick grey wolf pelt. Warm and hard-wearing.',
+      weight: 1.1, maxStack: 4 }),
+
+    def({ id: 'bone', name: 'Bone', category: 'material',
+      desc: 'A clean, strong bone. Can be carved into tools later.',
+      weight: 0.3, maxStack: 20 }),
+
+    def({ id: 'wolf_tooth', name: 'Wolf Tooth', category: 'material',
+      desc: 'A sharp wolf fang.',
+      weight: 0.02, maxStack: 30 }),
+
+    def({ id: 'feather', name: 'Feather', category: 'material',
+      desc: 'A light blue feather. Useful for arrows later.',
+      weight: 0.01, maxStack: 50 })
   ];
 
   const map = {};
@@ -151,15 +212,21 @@ TLT.Items = (function () {
       if (p.plant === 'edible') out.push('Edible plant food');
       else if (p.plant === 'medicinal') out.push('Medicinal plant (not edible)');
       else if (p.plant === 'unknown') out.push('Unidentified plant (not edible)');
+      if (p.raw) out.push('Raw meat (cooking comes in a later phase)');
       if (p.hunger) out.push('Reduces hunger by ' + p.hunger);
       if (p.thirst) out.push('Reduces thirst by ' + p.thirst);
+      if (p.perish) out.push('Spoils: loses about ' + p.perish.perHour + '% freshness per hour (faster when hot)');
       if (p.leaves) {
         const lf = map[p.leaves];
         out.push('Leaves a ' + (lf ? lf.name : 'container') + ' when used');
       }
       if (p.container) out.push('Container: fill it at a river or lake');
       if (p.heal) out.push('Healing: ' + p.heal + ' (not active yet)');
-      if (p.damage) out.push('Damage: ' + p.damage + ' (not active yet)');
+      if (p.damage) out.push('Damage: ' + p.damage);
+      if (p.weapon) {
+        out.push('Reach ' + p.weapon.range + ' tiles, accuracy ' + Math.round(p.weapon.acc * 100) + '%, wear ' + p.weapon.wear + ' per swing');
+      }
+      if (p.cutter) out.push('Cutting tool: skins and butchers animals');
       if (p.maxDurability) out.push('Durability: up to ' + p.maxDurability + ' (wears with use)');
       if (p.equip) out.push('Equips to: ' + p.equip.map(function (s) { return SLOT_NAMES[s] || s; }).join(' / '));
       if (p.capacityBonus) out.push('Carry capacity +' + p.capacityBonus + ' kg while equipped');
