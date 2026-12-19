@@ -1,7 +1,7 @@
 window.TLT = window.TLT || {};
 
 TLT.CONFIG = {
-  VERSION: '0.11.0',
+  VERSION: '0.12.0',
   TILE_W: 64,        // isometric tile width in pixels
   TILE_H: 32,        // isometric tile height in pixels
   MAP_SIZE: 12,      // test arena is MAP_SIZE x MAP_SIZE tiles
